@@ -1,0 +1,140 @@
+# Plumb shopping list
+#
+# The fixed list of ingredients Plumb needs from any retailer, whatever system their data comes from
+# (Accurate, Tokopedia, Shopee, TikTok Shop, a hand-made spreadsheet).
+#
+# A "recipe" is the answer to this list for one retailer: for every ingredient, where it is in their
+# files and how it is written, or "not in this shop". Every recipe has the same shape (see the
+# "recipe" section at the bottom). An AI may draft a recipe; a person approves it; plain code runs it.
+#
+# required: true   -> the section cannot load without it
+# required: false  -> optional; when missing, the features that need it show as locked
+#
+# Draft 1, 8 Dec 2026. Matthew owns this list: edit freely.
+
+version: 1
+
+# ---------------------------------------------------------------------------
+# Label: asked once per file (or per API pull), not per row
+# ---------------------------------------------------------------------------
+file_label:
+  source_system:   {required: true,  type: text,    example: "accurate", note: "accurate | tokopedia | shopee | tiktok | manual"}
+  business:        {required: true,  type: text,    example: "CV",       note: "Legal entity the file belongs to. A retailer can have more than one."}
+  charges_ppn:     {required: true,  type: boolean, example: true,       note: "Is this business registered to charge PPN (PKP)?"}
+  currency:        {required: true,  type: text,    example: "IDR"}
+  covers_from:     {required: true,  type: date,    note: "First date of data in the file. For a stock list, equal to as_of."}
+  covers_to:       {required: true,  type: date}
+  printed_at:      {required: true,  type: datetime, note: "When the export was made. Needed because backdated entries make two runs of the same report disagree."}
+  location:        {required: false, type: text,    note: "Branch or warehouse. Defaults to one location per business."}
+  channel:         {required: false, type: text,    note: "store | tokopedia | shopee | tiktok. Defaults to store. Applies to sales."}
+
+# ---------------------------------------------------------------------------
+# 1. Items: the backbone everything else joins to
+# ---------------------------------------------------------------------------
+items:
+  item_code:       {required: true,  type: text,    note: "The shop's own code. Always text, never a number (codes can have leading zeros or be EANs)."}
+  item_name:       {required: true,  type: text,    note: "Names can change over time. Every name ever seen is kept and mapped to the code."}
+  unit:            {required: true,  type: text,    example: "lbr", note: "Base unit stock is counted in."}
+  item_kind:       {required: true,  type: choice,  choices: [stock, service], note: "Services (e.g. installation) are never counted as stock."}
+  category:        {required: false, type: text,    unlocks: [answers_by_category]}
+  selling_price:   {required: false, type: money,   unlocks: [price_list], note: "Record whether it includes PPN."}
+  barcode:         {required: false, type: text,    note: "EAN/GTIN as text. Check digit is validated."}
+  marketplace_sku: {required: false, type: text,    unlocks: [sales_by_channel], note: "Listing ID on Tokopedia/Shopee/TikTok, mapped to item_code."}
+
+# ---------------------------------------------------------------------------
+# 2. Sales: one row per item per sales document
+# ---------------------------------------------------------------------------
+sales:
+  date:            {required: true,  type: date}
+  document_no:     {required: true,  type: text,    example: "SI.2026.05.00023"}
+  item:            {required: true,  type: item_ref, note: "item_code, or a name / marketplace SKU that maps to one."}
+  quantity:        {required: true,  type: number,  note: "Positive for a sale. Returns are marked by line_type, not by sign."}
+  line_type:       {required: true,  type: choice,  choices: [sale, return]}
+  amount:          {required: true,  type: money,   note: "Line total after line discount."}
+  amount_includes_ppn: {required: true, type: choice, choices: [yes, no, unknown], note: "If unknown, revenue answers stay locked until the owner confirms."}
+  unit_written:    {required: false, type: text,    note: "Only needed when a line uses a different unit from the item's base unit."}
+  order_status:    {required: false, type: choice,  choices: [completed, cancelled, returned, pending], note: "Marketplaces only. Only completed orders count as sales."}
+  platform_fee:    {required: false, type: money,   unlocks: [true_margin_by_channel], note: "Marketplaces only."}
+  # Never collected: customer name, phone, address, or any free-text note that may hold them.
+
+# ---------------------------------------------------------------------------
+# 3. Purchases: one row per item per purchase document
+# ---------------------------------------------------------------------------
+purchases:
+  date:            {required: true,  type: date}
+  document_no:     {required: true,  type: text,    example: "PI.2026.04.00004"}
+  item:            {required: true,  type: item_ref}
+  quantity:        {required: true,  type: number}
+  line_type:       {required: true,  type: choice,  choices: [purchase, return]}
+  unit_written:    {required: false, type: text,    note: "Only needed when a line uses a different unit from the item's base unit."}
+  unit_cost:       {required: false, type: money,   internal: true, unlocks: [margin, stock_value], note: "Internal only. Never returned per item by any tool."}
+  supplier:        {required: false, type: text,    unlocks: [who_do_i_buy_from], note: "Business name only."}
+
+# ---------------------------------------------------------------------------
+# 4. Stock: quantity on hand at a moment
+# ---------------------------------------------------------------------------
+stock:
+  item:            {required: true,  type: item_ref}
+  quantity:        {required: true,  type: number}
+  as_of:           {required: true,  type: date}
+  count_type:      {required: true,  type: choice,  choices: [system, physical_count], note: "system = what the software says; physical_count = counted on the shelf."}
+
+# ---------------------------------------------------------------------------
+# 5. Opening stock and adjustments: the retailer system's own roll-forward
+# ---------------------------------------------------------------------------
+stock_rollforward:
+  item:            {required: true,  type: item_ref}
+  period_from:     {required: true,  type: date}
+  period_to:       {required: true,  type: date}
+  opening_qty:     {required: true,  type: number}
+  adjustment_qty:  {required: true,  type: number,  note: "Manual write-ons/write-offs. Only available as a period total."}
+  purchased_qty:   {required: false, type: number,  note: "Used to cross-check our purchase lines."}
+  sold_qty:        {required: false, type: number,  note: "Used to cross-check our sales lines."}
+  closing_qty:     {required: false, type: number}
+  opening_value:   {required: false, type: money,   internal: true, unlocks: [stock_value]}
+  closing_value:   {required: false, type: money,   internal: true, unlocks: [stock_value]}
+
+# ---------------------------------------------------------------------------
+# Features and what they need. A feature whose needs are missing shows as locked,
+# with the missing ingredients listed ("Slow movers: locked. Needs: sales.date").
+# ---------------------------------------------------------------------------
+features:
+  top_sellers:            {needs: [items, sales]}
+  slow_movers:            {needs: [items, sales, stock]}
+  running_out:            {needs: [items, sales, stock]}
+  sales_by_period:        {needs: [items, sales]}
+  revenue:                {needs: [items, sales, sales.amount_includes_ppn != unknown]}
+  books_consistency:      {needs: [items, sales, purchases, stock, stock_rollforward]}
+  write_offs:             {needs: [items, stock_rollforward]}
+  reorder_history:        {needs: [items, purchases]}
+  answers_by_category:    {needs: [items.category]}
+  margin:                 {needs: [sales, purchases.unit_cost, sales.amount_includes_ppn != unknown]}
+  stock_value:            {needs: [stock, purchases.unit_cost], or: [stock_rollforward.closing_value]}
+  who_do_i_buy_from:      {needs: [purchases.supplier]}
+  sales_by_channel:       {needs: [sales, file_label.channel]}
+  true_margin_by_channel: {needs: [sales.platform_fee, purchases.unit_cost]}
+  shelf_check:            {needs: [stock.count_type = physical_count], note: "The only feature that proves what is physically on the shelf."}
+
+# ---------------------------------------------------------------------------
+# The recipe (receipt): the fixed shape every recipe must follow.
+# One entry per ingredient above. Code rejects any recipe that does not fit.
+# ---------------------------------------------------------------------------
+recipe:
+  retailer: text
+  approved_by: text            # a person, before the recipe is ever run
+  approved_at: datetime
+  drafted_by: text             # "human" or the AI model that drafted it
+  files:
+    - match: text              # pattern for the file name, e.g. "rincian_penjualan_per_barang_*.xlsx"
+      sections: [choice]       # items | sales | purchases | stock | stock_rollforward (one file can feed several)
+      role: choice             # load (default) | enrich (adds optional ingredients to another file's rows)
+      layout: choice           # table | grouped_by_item (item name as a header row, then its lines) | per_document
+      file_label: {}           # value or location for each file_label ingredient
+      ingredients:
+        <ingredient_name>:
+          found: boolean
+          where: text          # column letter or header text, or "group header" for grouped layouts
+          written_as: text     # e.g. "decimal comma", "dd/mm/yyyy", "text"
+          fixed_value: any     # when the value is the same for the whole file
+      skip_rows: [text]        # page headers/footers, subtotal rows, etc.
+      checks: [text]           # e.g. "line quantities add up to the item subtotal row"

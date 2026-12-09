@@ -1,0 +1,60 @@
+"""Create the assistant's own database login and save its connection string.
+
+    python3 db/make_reader.py
+
+The login is called plumb_reader. It can read the views and add entries to the audit log.
+It cannot read or change any table. A new random password is made each time this runs, and
+READER_DATABASE_URL in .env.local is updated to match.
+"""
+import os, re, secrets, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from load import from_env_file, sql_file
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ENV = os.path.join(HERE, "..", ".env.local")
+
+
+def main():
+    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
+    if not url:
+        sys.exit("put DATABASE_URL in .env.local")
+    password = secrets.token_urlsafe(24).replace("-", "x").replace("_", "y")   # letters and digits only
+    sql = "\\set ON_ERROR_STOP on\nset client_min_messages = warning;\n" + sql_file("assistant.sql") + f"""
+do $$ begin
+  if not exists (select 1 from pg_roles where rolname = 'plumb_reader') then
+    create role plumb_reader login;
+  end if;
+end $$;
+alter role plumb_reader with login password '{password}';
+revoke all on all tables in schema plumb from plumb_reader;
+grant usage on schema plumb to plumb_reader;
+do $$ declare v text; begin
+  for v in select table_name from information_schema.views where table_schema = 'plumb' loop
+    execute format('grant select on plumb.%I to plumb_reader', v);
+  end loop;
+end $$;
+grant execute on function plumb.log_call(text, text, text, text, jsonb, boolean, integer) to plumb_reader;
+"""
+    if subprocess.run(["psql", url, "-q"], input=sql, text=True).returncode != 0:
+        sys.exit("the login was not created")
+
+    # Same server and database as DATABASE_URL, with the new user and password.
+    m = re.match(r"(postgres(?:ql)?://)([^:@/]+)(?::[^@]*)?@(.*)$", url)
+    if m:
+        user = m.group(2)
+        reader = "plumb_reader." + user.split(".", 1)[1] if "." in user else "plumb_reader"   # a pooler wants user.project
+        reader_url = f"{m.group(1)}{reader}:{password}@{m.group(3)}"
+    else:                                                                       # a local url such as postgresql:///name
+        reader_url = url + ("&" if "?" in url else "?") + f"user=plumb_reader&password={password}"
+
+    lines = []
+    if os.path.exists(ENV):
+        lines = [l for l in open(ENV, encoding="utf-8").read().splitlines() if not l.startswith("READER_DATABASE_URL=")]
+    lines.append(f"READER_DATABASE_URL={reader_url}")
+    with open(ENV, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print("plumb_reader is ready. READER_DATABASE_URL saved to .env.local")
+
+
+if __name__ == "__main__":
+    main()

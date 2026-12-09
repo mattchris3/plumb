@@ -1,0 +1,26 @@
+item_code,item_name,item_kind,category,unit,selling_price
+200101,Wall panel walnut,stock,Wall panel,pcs,197500
+200102,Wall panel mahogany,stock,Wall panel,pcs,190000
+200103,Wall panel oak,stock,WALL PANEL,pcs,200000
+200104,Wall panel grey,stock,Wall panel,pcs,185000
+200105,Wall panel white,stock,Wall panel,pcs,187500
+200106,Wall panel black,stock,Wall panel,pcs,205000
+200107,Ceiling board plain,stock,Ceiling board,pcs,100500
+200108,Ceiling board premium,stock,Wall panel,pcs,110500
+200109,Ceiling board woodgrain,stock,Ceiling board,pcs,98000
+200110,Ceiling board marble,stock,Ceiling board,pcs,118000
+200111,Trim profile gold,stock,Trim profile,roll,59500
+200112,Trim profile  black ,stock,Trim profile,roll,52000
+200113,Trim profile silver,stock,Trim profile,roll,54500
+200114,Marble sheet grey,stock,Marble sheet,pcs,255000
+200115,Marble sheet white,stock,Marble sheet,pcs,255000
+200116,Marble sheet onyx,stock,Marble sheet,pcs,242500
+200117,Wallboard white,stock,Wallboard,pcs,172500
+200118,Wallboard sand,stock,Wallboard,pcs,167500
+200119,Wallboard stone,stock,Wallboard,pcs,185000
+200120,Mirror bevel bronze,stock,Mirror,pcs,325000
+200121,Mirror bevel clear,stock,Mirror,pcs,310000
+200122,Mirror round,stock,Mirror,pcs,312500
+200123,Adhesive 320 g,stock,Adhesive,tube,92500
+200124,Adhesive 600 g,stock,Adhesive,tube,85000
+200900,Fitting service,service,Service,job,150000

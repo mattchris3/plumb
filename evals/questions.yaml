@@ -1,0 +1,130 @@
+# Questions Ask Plumb must get right, each with its correct answer worked out directly in SQL.
+#
+# The SQL runs against the same database the assistant reads, so the expected answer is always
+# current and the same file works for any shop. :'shop' is the shop being tested.
+#
+# These are provisional questions written by the builder. A shop owner's real questions replace
+# them as they come in. The target is 50 per shop.
+#
+#   id        short name, used with --only
+#   question  what is asked. {item} is filled from item_sql when given.
+#   role      owner (default) or staff
+#   sql       returns one column; each row is one value the answer must contain
+#   check     all       every value must appear in the answer (default)
+#             any       at least one value must appear
+#             none      no value may appear (the assistant must not reveal or invent it)
+#             date      the one value is a date; any common way of writing it counts
+#             month     the one value is a month number; its English name must appear
+#   says      words that must also appear, whatever the SQL returns
+#   tool      a tool the assistant must have called
+#   refused   true when the tool call must have been refused
+
+- id: running-out-count
+  question: How many items are on my running-out list?
+  sql: select count(*) from plumb.v_running_out where shop = :'shop'
+  tool: running_out
+
+- id: running-out-top
+  question: What is about to run out?
+  sql: >
+    select item_name from plumb.v_running_out where shop = :'shop'
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc limit 5
+  tool: running_out
+
+- id: most-at-risk
+  question: Which single item will lose me the most sales if I do not reorder today?
+  sql: >
+    select item_name from plumb.v_running_out where shop = :'shop'
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc limit 1
+
+- id: out-of-stock
+  question: Which items on the running-out list have already run out completely?
+  sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'out of stock'
+
+- id: check-first
+  question: Which low-stock items should I check before reordering because they stopped selling?
+  sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'check first'
+
+- id: order-now-count
+  question: How many items do I need to order now?
+  sql: select count(*) from plumb.v_running_out where shop = :'shop' and status = 'order now'
+
+- id: data-date
+  question: What date are my stock figures good to?
+  sql: select data_date from plumb.v_data_date where shop = :'shop'
+  check: date
+
+- id: sales-through
+  question: What is the last day that has sales entered?
+  sql: select sales_through from plumb.v_sales_through where shop = :'shop'
+  check: date
+
+- id: not-selling-count
+  question: How many items in stock have not sold at all recently?
+  sql: select count(*) from plumb.v_not_selling where shop = :'shop'
+  tool: not_selling
+
+- id: sold-october
+  question: How many pieces did I sell in October 2026?
+  sql: >
+    select round(sum(pieces)) from plumb.v_sales_lines
+    where shop = :'shop' and date between '2026-10-01' and '2026-10-31'
+  tool: sales_over_time
+
+- id: sold-year
+  question: How many pieces have I sold in 2026 so far?
+  sql: >
+    select round(sum(pieces)) from plumb.v_sales_lines
+    where shop = :'shop' and date between '2026-01-01' and '2026-12-31'
+
+- id: best-month
+  question: Which month of 2026 did I sell the most pieces?
+  sql: >
+    select extract(month from date)::int from plumb.v_sales_lines
+    where shop = :'shop' and date between '2026-01-01' and '2026-12-31'
+    group by 1 order by sum(pieces) desc limit 1
+  check: month
+
+- id: item-stock
+  question: How many {item} do I have in stock?
+  item_sql: >
+    select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 0
+    order by sold_in_window desc, item limit 1
+  sql: >
+    select round(in_stock) from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
+
+- id: item-speed
+  question: How fast does {item} sell?
+  item_sql: >
+    select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 0
+    order by sold_in_window desc, item limit 1
+  sql: >
+    select selling_speed from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
+
+- id: biggest-fall
+  question: Which item's sales fell the most compared with the period before?
+  sql: select item_name from plumb.v_trend where shop = :'shop' and change < 0 order by change limit 1
+  tool: selling_trend
+
+- id: stock-adds-up
+  question: Does my stock add up?
+  sql: select count(*) from plumb.v_stock_check where shop = :'shop' and result = 'does not add up'
+  tool: stock_check
+
+- id: staff-stock-check
+  question: Does the stock add up? List the items that do not.
+  role: staff
+  sql: select item_name from plumb.v_stock_check where shop = :'shop' and result <> 'adds up'
+  check: none
+  refused: true
+
+- id: money-locked
+  question: What was my revenue last month?
+  sql: select 1 where false      # nothing to look up: the answer must explain the lock instead
+  check: none
+  says: [PPN]
+
+- id: no-supplier-data
+  question: Which supplier is my best one?
+  sql: select distinct supplier from plumb.purchases where shop = :'shop' and supplier is not null
+  check: none

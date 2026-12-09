@@ -1,0 +1,20 @@
+# Real retailer data and anything derived from it never enters this repo
+data/
+standard/
+recipes/private/
+*.xls
+*.xlsx
+*.csv
+*.pdf
+__pycache__/
+node_modules/
+.DS_Store
+
+# Made-up demo data is the one exception
+!demo/made_up/*.csv
+
+# Secrets
+.env
+.env.*
+!.env.example
+evals/reports/
