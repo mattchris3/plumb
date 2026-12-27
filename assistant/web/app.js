@@ -1449,6 +1449,30 @@ function learnPage(state, done, back) {
     for (const [k, v] of Object.entries(set)) mine[k] = v && typeof v === "object" ? { ...mine[k], ...v } : v;
     read();
   }
+  // The AI is asked only when the person presses the button, and gets exactly what "What the AI sees" shows.
+  async function askAi(r) {
+    const turn = ++state.turn;
+    state.busy = true; state.asking = r.key; state.failed = ""; draw();
+    try {
+      const { hints } = await post("/api/layouts/ai", { id: state.id, key: r.key, language: LANGUAGE });
+      state.asking = null;
+      if (turn === state.turn) say(r, { ai: hints });
+    } catch (error) { if (turn === state.turn) { state.asking = null; state.busy = false; state.failed = error.message; draw(); } }
+  }
+  function aiOffer(r) {
+    const a = r.for_ai;
+    if (!a) {
+      const none = r.answers?.ai && !r.columns.some((c) => c.by_ai || c.ai_refused) && !Object.values(r.answers.ai).some((h) => h.means);
+      return none ? el("p", { class: "quiet aiNone" }, T.ai.none) : "";
+    }
+    const names = a.columns.map((c) => c.name);
+    return el("section", { class: "aiOffer" }, el("h4", {}, T.ai.title(a.unknown.length)), el("p", {}, a.unknown.flatMap((n, i) => [i ? ", " : "", el("b", {}, n)])), el("p", {}, T.ai.how),
+      el("div", { class: "actions" }, el("button", { class: "primary", type: "button", disabled: state.busy, on: { click: () => askAi(r) } }, state.asking === r.key ? T.ai.asking : T.ai.ask)),
+      el("details", { open: state.seeOpen, on: { toggle: (e) => { state.seeOpen = e.target.open; } } }, el("summary", {}, T.ai.sees), el("p", {}, T.ai.seesWhy),
+        el("div", { class: "sees" }, el("table", {}, el("thead", {}, el("tr", {}, names.map((n) => el("th", { class: a.unknown.includes(n) ? "open" : null }, n)))),
+          el("tbody", {}, a.rows.map((row) => el("tr", {}, names.map((n) => el("td", { class: a.unknown.includes(n) ? "open" : null }, row[n] ?? "")))))),
+        el("ul", {}, a.columns.filter((c) => c.facts.length).map((c) => el("li", {}, el("b", {}, c.name), " ", c.facts.join(", "))), a.sums.map((x) => el("li", {}, x))))));
+  }
   async function save() {
     state.busy = true; state.failed = ""; draw();
     try { const sorted = await post("/api/layouts/save", { id: state.id, confirmed: layouts().filter(agreed).map((r) => r.key) }); state.busy = false; return done(sorted); } catch (error) { state.failed = error.message; }
@@ -1459,8 +1483,9 @@ function learnPage(state, done, back) {
     const q = r.questions[0];
     if (!q) return "";
     const name = q.id.split(":")[0], words = name === "guess" ? T.ask.guess[q.means ?? q.v.means](q.v.header) : T.ask[name](q.v);
+    const hint = name === "guess" && r.columns.find((c) => c.column === q.v.header && c.by_ai !== undefined);
     const answer = (o) => q.column && o.label !== "none" ? o.label : q.id === "stock_day" ? T.say.no_stock : T.say[o.label] ?? o.label;
-    return el("div", { class: "bubble", role: "status" }, el("div", {}, el("h3", {}, words[0]), words[1] ? el("p", {}, words[1]) : "",
+    return el("div", { class: "bubble", role: "status" }, el("div", {}, el("h3", {}, words[0]), hint ? el("p", {}, T.ai.said(hint.by_ai)) : words[1] ? el("p", {}, words[1]) : "",
       el("div", { class: "answers" }, q.options.map((o) => el("button", { type: "button", disabled: state.busy, on: { click: () => say(r, o.set) } }, answer(o)))),
       r.questions.length > 1 ? el("p", { class: "quiet" }, T.more(r.questions.length - 1)) : ""));
   }
@@ -1499,7 +1524,7 @@ function learnPage(state, done, back) {
     const row = (c) => {
       const pick = el("select", { "aria-label": T.is(c.column), disabled: state.busy, on: { change: () => say(r, { columns: { [c.column]: pick.value } }) } },
         el("option", { value: "" }, T.unused), can.map((m) => el("option", { value: m, selected: m === c.means }, T.means[m])));
-      const aside = c.refused ? T.refused(T.means[c.refused]) : !can.includes(c.means) && T.aside[c.means] || (c.sure || !can.includes(c.means) ? "" : c.why);
+      const aside = c.by_ai !== undefined ? T.ai.said(c.by_ai) : c.ai_refused ? T.ai.refused(T.means[c.ai_refused]) : c.refused ? T.refused(T.means[c.refused]) : !can.includes(c.means) && T.aside[c.means] || (c.sure || !can.includes(c.means) ? "" : c.why);
       return el("div", { class: "column" }, el("div", {}, el("b", {}, c.column), el("span", {}, c.examples.length ? c.examples.join("  ·  ") : c.filled ? T.hidden : T.empty)),
         el("div", {}, pick, aside ? el("span", { class: c.refused ? "look" : null }, aside) : ""));
     };
@@ -1518,7 +1543,7 @@ function learnPage(state, done, back) {
       const same = state.draft.reports.filter((x) => x.same_as === r.file).length, lines = ["sales", "purchases"].includes(r.parts[0]) && !r.adds.length;
       kids.push(el("header", { class: "learnHead" }, el("h3", {}, r.parts.length ? T.looks[r.adds.length ? "invoices" : r.parts.length > 1 ? "items_stock" : r.parts[0]] : T.unsure),
         el("p", {}, short(r.file) + (same ? T.andMore(same) : ""), lines ? [" ", el("button", { class: "link", type: "button", disabled: state.busy, on: { click: () => say(r, { side: r.parts[0] === "sales" ? "purchases" : "sales" }) } }, T.other[r.parts[0]])] : "")),
-        question(r), figures(r), ...columns(r),
+        question(r), aiOffer(r), figures(r), ...columns(r),
         el("div", { class: "actions" }, r.parts.length ? el("button", { class: agreed(r) ? "link" : "primary", type: "button", disabled: state.busy || r.questions.length > 0 || agreed(r) || !state.proof || Boolean(state.proof.stopped), on: { click: () => {
           state.yes[r.key] = mark(r);
           const next = list.findIndex((x) => !agreed(x));
@@ -1526,7 +1551,7 @@ function learnPage(state, done, back) {
           draw(); box.scrollIntoView({ block: "start", behavior: "smooth" });
         } } }, agreed(r) ? T.agreed : T.agree) : "", el("button", { class: "link", type: "button", disabled: state.busy, on: { click: () => say(r, { leave: true }) } }, T.leave)));
     } else kids.push(el("p", { class: "empty" }, T.none));
-    if (out.length) kids.push(el("details", { class: "report" }, el("summary", {}, T.notUsed(out.length)), el("div", { class: "sorted" }, out.map((x) => el("div", {}, el("div", {}, el("b", {}, short(x.file)), el("span", {}, x.not_used)),
+    if (out.length) kids.push(el("details", { class: "report", open: state.outOpen ?? (!list.length && out.some((x) => x.for_ai)), on: { toggle: (e) => { state.outOpen = e.target.open; } } }, el("summary", {}, T.notUsed(out.length)), el("div", { class: "sorted" }, out.map((x) => el("div", {}, el("div", {}, el("b", {}, short(x.file)), el("span", {}, x.not_used), aiOffer(x)),
       state.answers[x.key]?.leave ? el("button", { class: "link", type: "button", on: { click: () => say(x, { leave: false }) } }, S.folder.useIt) : "")))));
     kids.push(state.failed ? el("p", { class: "act", style: "white-space:pre-wrap" }, state.failed) : "", el("div", { class: "actions learnEnd" },
       el("button", { class: "primary", type: "button", disabled: !ready || state.busy, on: { click: save } }, ready ? T.save : T.left(list.filter((x) => !agreed(x)).length)), el("button", { class: "link", type: "button", on: { click: back } }, T.back)));

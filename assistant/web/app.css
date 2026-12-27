@@ -571,6 +571,17 @@ button.link:disabled { color: var(--gray-600); cursor: default; }
 .answers button { padding: 10px 16px; border: 1px solid var(--gray-600); border-radius: 10px; background: transparent; color: var(--white); font: inherit; font-size: 15px; cursor: pointer; }
 .answers button:hover:not(:disabled), .answers button:focus-visible { border-color: var(--accent); color: var(--accent); }
 .bubble p.quiet { font-size: 14px; color: var(--gray-400); margin-top: 14px; }
+.aiOffer { margin: 22px 0; padding: 18px 22px; max-width: 640px; border: 1px solid var(--gray-800); border-radius: 14px; }
+.aiOffer h4 { margin: 0; font-size: 17px; font-weight: 600; color: var(--white); }
+.aiOffer p { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--gray-300); }
+.aiOffer .actions { margin-top: 14px; }
+.aiOffer details { margin-top: 14px; } .aiOffer summary { font-size: 14px; color: var(--gray-400); cursor: pointer; }
+.sees { margin-top: 12px; overflow-x: auto; }
+.sees table { border-collapse: collapse; font-size: 13px; color: var(--gray-400); }
+.sees th, .sees td { padding: 6px 14px 6px 0; text-align: left; white-space: nowrap; font-weight: 400; border-bottom: 1px solid var(--gray-800); }
+.sees th { color: var(--gray-200); text-transform: none; letter-spacing: 0; font-size: 13px; } .sees .open { color: var(--accent); }
+.sees ul { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; color: var(--gray-400); } .sees li b { color: var(--gray-200); font-weight: 600; }
+.aiNone { margin: 18px 0; }
 .proof { margin: 22px 0 28px; }
 .proof ul { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 8px; font-size: 15px; color: var(--gray-200); }
 .proof li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; }

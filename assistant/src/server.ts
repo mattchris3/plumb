@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { aiError, aiFor } from "./ai.js";
+import { suggestColumns, type Packet } from "./columns.js";
 import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
@@ -373,7 +374,7 @@ async function sortFolder(dir: string, leave: string[]): Promise<Sorted> {
 // ---------------------------------------------------------------- Reports of a new shop
 // layout_learner.py proposes what each column of an unknown report is. A person corrects or confirms it once, sees
 // the figures it gives, and then the recipe is saved in recipes/private, which never reaches the public repo.
-interface Draft { reports: { key: string; file: string; same_as: string; parts: string[]; questions: unknown[] }[]; parts: string[] }
+interface Draft { reports: { key: string; file: string; same_as: string; parts: string[]; questions: unknown[]; for_ai?: Packet | null }[]; parts: string[] }
 
 /** The recipe a new layout can be added to: none yet, or one this shop confirmed here. One written by hand is left alone. */
 async function learnable(): Promise<{ can: boolean; base: string }> {
@@ -406,7 +407,7 @@ async function sortAndLook(pending: { dir: string; sorted: Sorted | null }): Pro
   const strange = sorted.files.some((f) => (f as { unlearned?: boolean }).unlearned), { can } = await learnable();
   // Plumb's own standard files and a shop's reports are never mixed, so with those in the folder nothing is learned.
   if (strange && can && sorted.missing.length && (sorted.recipe || !sorted.found.length)) {
-    const draft = await draftLayouts(pending, {}).catch(() => null), useful = draft?.reports.filter((r) => r.parts.length || r.questions.length) ?? [];
+    const draft = await draftLayouts(pending, {}).catch(() => null), useful = draft?.reports.filter((r) => r.parts.length || r.questions.length || r.for_ai) ?? [];
     if (useful.length) sorted.learn = { parts: draft!.parts, files: useful.map((r) => r.file) };
   }
   return pending.sorted = sorted;
@@ -800,6 +801,19 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const input = await body(req), pending = pendingFolders.get(String(input.id ?? ""));
     if (!pending) throw new Refused(404, "Choose the folder again.");
     return { draft: await draftLayouts(pending, input.answers), run: pending.drafts };
+  },
+
+  // Ask the AI about the columns Plumb cannot place, only when the person asks for it. What is sent is what the page showed them.
+  "POST /api/layouts/ai": async (req) => {
+    ownerOnly();
+    const input = await body(req), learned = pendingFolders.get(String(input.id ?? ""))?.learned;
+    if (!learned) throw new Refused(404, "Choose the folder again.");
+    const draft = JSON.parse(await readFile(join(learned.dir, "draft.json"), "utf8")) as Draft, packet = draft.reports.find((r) => r.key === input.key)?.for_ai;
+    if (!packet) throw new Refused(400, "There is nothing to ask about this report.");
+    await owner.query("select plumb.log_call($1, $2, 'owner', 'columns_to_ai', $3::jsonb, true, $4)", [session.shop, session.actor, JSON.stringify({ columns: packet.unknown }), packet.unknown.length]);
+    let ai: ReturnType<typeof aiFor> | null = null;
+    try { ai = aiFor(session.shop); return { hints: (await suggestColumns(ai, packet, input.language === "id" ? "id" : "en")).hints, provider: ai.provider }; }
+    catch (error) { throw new Refused(502, aiError(ai, error)); }
   },
 
   // The figures those columns give, read by the same programs as an import. Nothing is saved.
