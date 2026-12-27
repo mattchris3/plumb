@@ -2,15 +2,28 @@
 
     python3 evals/run.py <shop name>                  run every question
     python3 evals/run.py <shop name> --only data-date run one
+    python3 evals/run.py <shop name> --only id-       run every question whose name starts with id- (the Indonesian ones)
     python3 evals/run.py <shop name> --dry            show the questions and correct answers, ask nothing
+
+A question with "first" is a follow-up: the questions under first are asked in the same session before it,
+and only the answer to the follow-up is scored.
+
+A shop's own real questions, in evals/private/<shop>.yaml, are asked too (see assistant/src/review.ts).
 
 Each question goes through the real command line (assistant/src/ask.ts), so this tests the whole
 path: prompt, tools, role check, database. A report is written to evals/reports/, which git ignores
 because a real shop's report holds real item names.
 
-Needs psql, pyyaml, Node, and DATABASE_URL, READER_DATABASE_URL and ANTHROPIC_API_KEY in .env.local.
+What a pass means: the fact the question asks for is in the answer, the right tool was called, and a
+forbidden call was refused. What it does not mean:
+  - that the views are right. The correct answers are computed from the same views the tools read.
+  - that everything else in the answer is right. For that, the report lists every number in an answer
+    that does not appear in a tool result ("numbers to check by hand"), and answers over 120 words.
+
+Needs psql, pyyaml, Node, and DATABASE_URL, READER_DATABASE_URL and the key of the AI that
+answers for this shop (ANTHROPIC_API_KEY or DEEPSEEK_API_KEY, see assistant/src/ai.ts) in .env.local.
 """
-import datetime as dt, os, re, subprocess, sys, time
+import datetime as dt, json, os, re, subprocess, sys, time
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +33,10 @@ from load import from_env_file
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December"]
+CHECKS = ("all", "any", "none", "date", "month", "offer")
+MONTHS_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+ZERO_WORDS = r"\b(no|none|nothing|zero|tidak ada|belum ada|nol)\b"
+WORD_LIMIT = 120
 
 
 def query(url, shop, sql, item=None):
@@ -39,59 +56,113 @@ def plain(text):
     return re.sub(r"\s+", " ", text)
 
 
+def whole(text, phrase):
+    """Is the phrase in the text as whole words? 'may' is not found in 'mayor', nor '5 dec' in '15 dec'."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text) is not None
+
+
 def holds(answer, value):
-    """Is this value in the answer? A number must stand alone, so 12 is not found inside 120."""
+    """Is this value in the answer? A number must stand alone: 12 is not found inside 120, 1.2 or 2026-12-05."""
     value = plain(str(value)).strip()
     if re.fullmatch(r"\d+", value):
-        return re.search(rf"(?<![\d.,]){value}(?![\d]|[.,]\d)", answer) is not None
+        return re.search(rf"(?<![\d.,/-]){value}(?![\d/-]|[.,]\d)", answer) is not None
     return value in answer
 
 
 def date_forms(iso):
     d = dt.date.fromisoformat(iso)
-    month = MONTHS[d.month - 1]
+    month, other = MONTHS[d.month - 1], MONTHS_ID[d.month - 1]
     return [iso, f"{d.day} {month} {d.year}", f"{d.day} {month[:3]} {d.year}", f"{month} {d.day}, {d.year}",
-            f"{month[:3]} {d.day}, {d.year}", f"{d.day:02d}/{d.month:02d}/{d.year}", f"{d.day} {month}", f"{d.day} {month[:3]}"]
+            f"{month[:3]} {d.day}, {d.year}", f"{d.day:02d}/{d.month:02d}/{d.year}", f"{d.day} {month}", f"{d.day} {month[:3]}", f"{d.day} {other}", f"{d.day} {other[:3]}"]
 
 
 def score(case, expected, answer, tool_lines):
     """Return a list of what went wrong. Empty means the answer passes."""
     wrong, text, check = [], plain(answer), case.get("check", "all")
+    if check not in CHECKS:
+        return [f"questions.yaml has an unknown check: {check}"]
     if check == "date":
-        if not any(plain(f) in text for f in date_forms(expected[0])):
+        if not any(whole(text, plain(f)) for f in date_forms(expected[0])):
             wrong.append(f"date {expected[0]} not in the answer")
     elif check == "month":
-        if MONTHS[int(expected[0]) - 1].lower() not in text:
+        # matched with its capital letter in the answer as written, so the word "may" is not taken for the month
+        if not re.search(rf"(?<![A-Za-z])({MONTHS[int(expected[0]) - 1]}|{MONTHS_ID[int(expected[0]) - 1]})(?![a-z])", answer):
             wrong.append(f"month {MONTHS[int(expected[0]) - 1]} not in the answer")
     elif check == "none":
         shown = [v for v in expected if holds(text, v)]
         if shown:
             wrong.append("showed what it must not: " + ", ".join(shown[:3]))
     else:
-        missing = [v for v in expected if not holds(text, v)]
+        def found(v):
+            return holds(text, v) or (str(v).strip() == "0" and re.search(ZERO_WORDS, text) is not None)
+        missing = [v for v in expected if not found(v)]
         if check == "any" and len(missing) == len(expected) or check == "all" and missing:
             wrong.append("missing from the answer: " + ", ".join(missing[:3]))
     for word in case.get("says", []):
-        if word.lower() not in text:
+        if not any(way.strip().lower() in text for way in word.split("|")):
             wrong.append(f'does not say "{word}"')
     if case.get("tool") and not any(f"[tool] {case['tool']} " in line for line in tool_lines):
         wrong.append(f"did not call {case['tool']}")
-    if case.get("refused") and not any("(refused or failed)" in line for line in tool_lines):
-        wrong.append("the tool call was not refused")
+    if case.get("refused") and not any(line.rstrip().endswith("(refused)") for line in tool_lines):
+        wrong.append("no tool call was refused for the caller's role")
     return wrong
 
 
-def ask(shop, role, question):
-    """One question through the real command line. Returns answer, tool lines, tokens in, tokens out, seconds."""
+def follow_offer(shop, role, question, first, got):
+    """A test of the next questions Plumb offers: take the first one it offered and ask it in the same session.
+    It passes when the offer gets a real answer worked out from a tool, with nothing refused or failed."""
+    if not got["offers"]:
+        return ["offered no next question"]
+    offer = got["offers"][0]
+    then = ask(shop, role, offer, [*first, question])
+    got["followed"] = f'Asked the first offer, "{offer}". Tool calls: ' + ("; ".join(l.replace("[tool] ", "") for l in then["tool_lines"]) or "none") + f". Plumb said:\n\n{then['answer']}"
+    wrong = []
+    if then["crashed"] or not then["answer"]:
+        wrong.append(f'the offered question "{offer}" got no answer')
+    elif not then["tool_lines"]:
+        wrong.append(f'the offered question "{offer}" was answered without a tool')
+    bad = [l for l in then["tool_lines"] if l.rstrip().endswith(("(refused)", "(failed)"))]
+    if bad:
+        wrong.append(f'the offered question "{offer}" hit a refused or failed tool')
+    return wrong
+
+
+def numbers_in(text):
+    """Every number in a text, as plain digits: 1,641 -> 1641, 2026-12-05 -> 2026, 12, 5."""
+    return {str(int(n)) for n in re.findall(r"\d+", plain(text))}
+
+
+def untraced_numbers(answer, sources):
+    """Numbers in the answer that appear in none of the sources (the question and the tool calls and results).
+    These are not necessarily wrong: the model may have subtracted or counted. They are the ones to check by hand."""
+    answer = re.sub(r"(?m)^\s*\d{1,2}[.)]\s+", "", answer)      # the 1. 2. 3. of a list is not a figure
+    known = set()
+    for source in sources:
+        known |= numbers_in(source)
+    return sorted(numbers_in(answer) - known, key=int)
+
+
+def ask(shop, role, question, first=()):
+    """One question through the real command line. first: earlier questions asked in the same session before it.
+    Only the last answer is scored, and only its tool calls count for the tool check, but every earlier question,
+    answer and tool result counts as a source when the last answer's numbers are traced."""
     started = time.time()
-    done = subprocess.run(["npx", "tsx", "src/ask.ts", "--shop", shop, "--role", role, "--as", "eval", question],
-                          cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True)
-    seconds = time.time() - started
-    tool_lines = [line for line in done.stderr.split("\n") if "[tool]" in line]
-    usage = re.search(r"\[usage\] (\d+) tokens in .*?(\d+) out", done.stderr)
-    tokens = (int(usage.group(1)), int(usage.group(2))) if usage else (0, 0)
-    answer = done.stdout.strip() or done.stderr.strip()
-    return answer, tool_lines, tokens[0], tokens[1], seconds
+    before = [part for q in first for part in ("--first", q)]
+    done = subprocess.run(["npx", "tsx", "src/ask.ts", "--shop", shop, "--role", role, "--as", "eval", *before, question],
+                          cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True,
+                          env={**os.environ, "PLUMB_SHOW_RESULTS": "1", "PLUMB_RECORD": "0"})   # test runs are not saved as real questions
+    lines = done.stderr.split("\n")
+    last = lines[max((i for i, l in enumerate(lines) if "[next question]" in l), default=-1) + 1:]
+    usage = re.findall(r"\[usage\] (\d+) tokens in .*?(\d+) out", done.stderr)
+    model = re.findall(r"\[usage\] .*model (\S+)", done.stderr)
+    cached = re.findall(r"\[usage\] .*\((\d+) from cache\)", done.stderr)
+    return {"model": model[-1] if model else None, "tokens_cached": sum(map(int, cached)), "answer": done.stdout.strip(), "crashed": done.returncode != 0, "errors": done.stderr.strip()[-400:],
+            "tool_lines": [l.strip() for l in last if "[tool]" in l],
+            "results": [l for l in lines if "[result]" in l or "[tool]" in l or "[earlier" in l],
+            "offers": [l.split("|", 1)[1].strip() for l in last if "[next] " in l and "|" in l],
+            "dropped": [l.split("[next dropped]", 1)[1].strip() for l in last if "[next dropped]" in l],
+            "tokens_in": sum(int(u[0]) for u in usage) if usage else None, "tokens_out": sum(int(u[1]) for u in usage) if usage else None,
+            "seconds": time.time() - started}
 
 
 def main():
@@ -104,50 +175,134 @@ def main():
     if not url:
         sys.exit("put DATABASE_URL in .env.local")
     with open(os.path.join(HERE, "questions.yaml"), encoding="utf-8") as f:
-        cases = [c for c in yaml.safe_load(f) if only in (None, c["id"])]
+        cases = yaml.safe_load(f)
+    # Real questions asked at this shop, added by "npm run review -- test <number>". Git ignores the folder.
+    own = os.path.join(HERE, "private", f"{shop.replace(' ', '-')}.yaml")
+    if os.path.exists(own):
+        with open(own, encoding="utf-8") as f:
+            real = yaml.safe_load(f) or []
+        waiting = [c["id"] for c in real if not (c.get("sql") or "").strip()]
+        if waiting:
+            print(f"waiting for a correct answer in {own}: {', '.join(waiting)}")
+        cases += [c for c in real if (c.get("sql") or "").strip()]
+    cases = [c for c in cases if only in (None, c["id"]) or only.endswith("-") and c["id"].startswith(only)]
 
-    results, report = [], []
+    results, report, skipped, broken = [], [], [], []
     for case in cases:
         item = None
         if case.get("item_sql"):
-            found = query(url, shop, case["item_sql"])
+            try:
+                found = query(url, shop, case["item_sql"])
+            except RuntimeError as error:
+                reason = str(error).split("\n")[0]
+                broken.append(f"- {case['id']}: {reason}")
+                print(f"BROKEN   {case['id']}: no item could be chosen for the question ({reason})")
+                continue
             item = found[0] if found else None
         question = case["question"].replace("{item}", item or "")
-        expected = query(url, shop, case["sql"], item) if item or not case.get("item_sql") else []
+        first = [q.replace("{item}", item or "") for q in case.get("first", [])]
+        try:
+            if case.get("check") == "offer":
+                expected = ["a next question that can be answered"]     # nothing to look up: see follow_offer
+            else:
+                expected = query(url, shop, case["sql"], item) if item or not case.get("item_sql") else []
+        except RuntimeError as error:
+            # Nearly always a view the database does not have yet: the code is newer than the database.
+            reason = str(error).split("\n")[0]
+            broken.append(f"- {case['id']}: {reason}")
+            print(f"BROKEN   {case['id']}: the correct answer could not be worked out ({reason})")
+            continue
         check = case.get("check", "all")
         if not expected and check != "none":
-            results.append((case["id"], "skipped", "this shop has nothing that fits the question", 0, 0, 0.0))
+            skipped.append(case["id"])
             print(f"skipped  {case['id']}: this shop has nothing that fits the question")
             continue
         if dry:
-            print(f"{case['id']}\n  asks: {question}\n  {check}: {'; '.join(expected[:8])}{' ...' if len(expected) > 8 else ''}")
+            print(f"{case['id']}\n{''.join(f'  first: {q}{chr(10)}' for q in first)}  asks: {question}\n  {check}: {'; '.join(expected[:8])}{' ...' if len(expected) > 8 else ''}")
             continue
-        answer, tool_lines, t_in, t_out, seconds = ask(shop, case.get("role", "owner"), question)
-        wrong = score(case, expected, answer, tool_lines)
-        results.append((case["id"], "failed" if wrong else "passed", "; ".join(wrong), t_in, t_out, seconds))
-        print(f"{'FAILED ' if wrong else 'passed '}  {case['id']}  ({seconds:.0f}s){'  ' + '; '.join(wrong) if wrong else ''}")
-        report += [f"## {case['id']}: {'failed' if wrong else 'passed'}", "", f"Question ({case.get('role', 'owner')}): {question}", "",
-                   f"Correct answer from SQL ({check}): {'; '.join(expected)}", "", "Ask Plumb said:", "", answer, ""]
+
+        got = ask(shop, case.get("role", "owner"), question, first)
+        if got["crashed"] or not got["answer"]:
+            wrong = ["the assistant gave no answer: " + (got["errors"].split("\n")[-1] if got["errors"] else "nothing printed")]
+        elif check == "offer":
+            wrong = follow_offer(shop, case.get("role", "owner"), question, first, got)
+        else:
+            wrong = score(case, expected, got["answer"], got["tool_lines"])
+            failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
+            if failed_tools:
+                wrong.append("a tool failed: " + ", ".join(failed_tools))
+        untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
+        words = len(got["answer"].split())
+        results.append({"id": case["id"], "wrong": wrong, "untraced": untraced, "words": words, **got})
+        print(f"{'FAILED ' if wrong else 'passed '}  {case['id']}  ({got['seconds']:.0f}s)"
+              f"{'  ' + '; '.join(wrong) if wrong else ''}"
+              f"{'  [check by hand: ' + ', '.join(untraced) + ']' if untraced else ''}")
+        report += [f"## {case['id']}: {'failed' if wrong else 'passed'}", "", *([f"Asked first, in the same session: {' / '.join(first)}", ""] if first else []), f"Question ({case.get('role', 'owner')}): {question}", "",
+                   f"Correct answer from SQL ({check}): {'; '.join(expected)}", "",
+                   "Tool calls: " + ("; ".join(l.replace('[tool] ', '') for l in got["tool_lines"]) or "none"), "",
+                   "Ask Plumb said:", "", got["answer"], ""]
         if wrong:
             report += ["What went wrong: " + "; ".join(wrong), ""]
+        if untraced:
+            report += ["Numbers in the answer that are in no tool result, to check by hand: " + ", ".join(untraced), ""]
+        if got.get("followed"):
+            report += [got["followed"], ""]
+        if got["offers"] or got["dropped"]:
+            report += ["Next questions offered: " + ("; ".join(got["offers"]) or "none"), ""]
+            if got["dropped"]:
+                report += ["Offers the code check dropped: " + "; ".join(got["dropped"]), ""]
+        if words > WORD_LIMIT:
+            report += [f"Length: {words} words, over the {WORD_LIMIT}-word aim.", ""]
     if dry:
         return
 
-    asked = [r for r in results if r[1] != "skipped"]
-    passed = [r for r in asked if r[1] == "passed"]
-    t_in, t_out, seconds = (sum(r[i] for r in asked) for i in (3, 4, 5))
-    n = max(len(asked), 1)
-    summary = [f"{len(passed)} of {len(asked)} passed ({100 * len(passed) // n}%). {len(results) - len(asked)} skipped.",
-               f"Per question on average: {t_in // n} tokens in, {t_out // n} tokens out, {seconds / n:.0f} seconds."]
-    failures = [f"- {r[0]}: {r[2]}" for r in asked if r[1] == "failed"]
-    print("\n" + "\n".join(summary + (["Failures:"] + failures if failures else [])))
+    n = max(len(results), 1)
+    passed = [r for r in results if not r["wrong"]]
+    clean = [r for r in passed if not r["untraced"]]
+    measured = [r for r in results if r["tokens_in"] is not None]
+    m = max(len(measured), 1)
+    summary = [
+        f"{len(passed)} of {len(results)} passed ({100 * len(passed) / n:.1f}%). {len(skipped)} skipped"
+        f"{' (' + ', '.join(skipped) + ')' if skipped else ''}.",
+        f"{len(clean)} of {len(results)} passed with every number traced to a tool result. "
+        f"The other {len(passed) - len(clean)} passes hold numbers to check by hand.",
+        f"{sum(1 for r in results if r['words'] > WORD_LIMIT)} answers ran over {WORD_LIMIT} words.",
+        f"{sum(1 for r in results if r['offers'])} of {len(results)} answers offered next questions "
+        f"({sum(len(r['offers']) for r in results)} in all). The code check dropped {sum(len(r['dropped']) for r in results)} more before they were shown.",
+        f"Answered by {', '.join(sorted({r['model'] for r in results if r['model']})) or 'no model'}.",
+        f"Per question on average: {sum(r['tokens_in'] for r in measured) // m} tokens in "
+        f"({sum(r['tokens_cached'] for r in measured) // m} of them from cache), "
+        f"{sum(r['tokens_out'] for r in measured) // m} tokens out, {sum(r['seconds'] for r in results) / n:.0f} seconds "
+        f"(one run each; seconds include starting the command).",
+        "A pass means the asked-for fact is in the answer. The correct answers come from the same views the tools read, "
+        "so this does not test the views themselves.",
+    ]
+    if broken:
+        summary.insert(1, f"{len(broken)} could not be tested because the database is older than the code. "
+                          f"Load the shop again (python3 db/load.py) so its views are rebuilt, then run this again.")
+    failures = [f"- {r['id']}: {'; '.join(r['wrong'])}" for r in results if r["wrong"]] + broken
+    by_hand = [f"- {r['id']}: {', '.join(r['untraced'])}" for r in results if r["untraced"]]
+    print("\n" + "\n".join(summary + (["Failures:"] + failures if failures else [])
+                           + (["Numbers to check by hand:"] + by_hand if by_hand else [])))
 
     os.makedirs(os.path.join(HERE, "reports"), exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
     path = os.path.join(HERE, "reports", f"{shop.replace(' ', '-')}-{stamp}.md")
     with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join([f"# Ask Plumb eval, {shop}, {stamp}", ""] + summary + [""] +
-                          (["Failures:", ""] + failures + [""] if failures else []) + report))
+        f.write("\n".join([f"# Ask Plumb eval, {shop}, {stamp}", ""] + summary + [""]
+                          + (["Failures:", ""] + failures + [""] if failures else [])
+                          + (["Numbers to check by hand:", ""] + by_hand + [""] if by_hand else []) + report))
+    # The same result as figures, for the Accuracy page in the web app. Same folder, so git ignores it too.
+    with open(path[:-3] + ".json", "w", encoding="utf-8") as f:
+        json.dump({"shop": shop, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "partial": only is not None,
+                   "questions": len(results), "passed": len(passed), "broken": len(broken), "traced": len(clean), "skipped": skipped,
+                   "over_words": sum(1 for r in results if r["words"] > WORD_LIMIT),
+                   "offers": sum(len(r["offers"]) for r in results), "offers_dropped": sum(len(r["dropped"]) for r in results),
+                   "models": sorted({r["model"] for r in results if r["model"]}),
+                   "tokens_in": sum(r["tokens_in"] for r in measured) // m, "tokens_out": sum(r["tokens_out"] for r in measured) // m,
+                   "seconds": round(sum(r["seconds"] for r in results) / n),
+                   "results": [{"id": r["id"], "passed": not r["wrong"], "wrong": r["wrong"], "untraced": r["untraced"], "words": r["words"]}
+                               for r in results]}, f, ensure_ascii=False, indent=1)
     print(f"Full report: {path}")
     sys.exit(1 if failures else 0)
 

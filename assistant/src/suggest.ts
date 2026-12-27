@@ -2,18 +2,17 @@
 // Nothing is changed here: a person accepts or ignores each suggestion with decide.ts.
 //
 //   npm run suggest -- --shop "toko contoh"            find new suggestions, then list the open ones
-//   npm run suggest -- --shop "toko contoh" --no-ai    only the plain-code checks, no Claude call
+//   npm run suggest -- --shop "toko contoh" --no-ai    only the plain-code checks, no AI call
 //   npm run suggest -- --shop "toko contoh" --list     list every suggestion and its status
 //
 // Two layers. Plain code finds what can be decided by comparing text: stray spaces, one category or unit
-// typed two ways, two codes with the same name. Claude finds what needs to know what the words mean: an
-// item filed under the wrong category, a misspelt word. Claude only proposes. Every proposal is checked
+// typed two ways, two codes with the same name. The AI finds what needs to know what the words mean: an
+// item filed under the wrong category, a misspelt word. It only proposes. Every proposal is checked
 // by the code below before it is saved, and it sees item names, categories and units, never prices.
-import Anthropic from "@anthropic-ai/sdk";
+import { aiError, aiFor, askForJson, type Ai } from "./ai.js";
 import { commandLine, ownerPool, printSuggestions } from "./ownerdb.js";
 
-const MODEL = process.env.PLUMB_MODEL ?? "claude-opus-5-5";
-const CHUNK = 400;   // items per Claude call
+const CHUNK = 400;   // items per AI call
 
 interface Item { item_code: string; item_name: string; category: string | null; unit: string | null }
 interface Found {
@@ -89,29 +88,26 @@ Leave alone: abbreviations and trade shorthand, supplier and model codes, sizes,
 
 Give each reason in one plain English sentence the owner can check, saying what the item is.`;
 
-const FORMAT = {
-  type: "json_schema" as const,
-  schema: {
-    type: "object",
-    properties: {
-      suggestions: {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            item_code: { type: "string" },
-            field: { type: "string", enum: ["category", "item_name"] },
-            suggested_value: { type: "string" },
-            reason: { type: "string" },
-          },
-          required: ["item_code", "field", "suggested_value", "reason"],
-          additionalProperties: false,
+const SCHEMA = {
+  type: "object",
+  properties: {
+    suggestions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          item_code: { type: "string" },
+          field: { type: "string", enum: ["category", "item_name"] },
+          suggested_value: { type: "string" },
+          reason: { type: "string" },
         },
+        required: ["item_code", "field", "suggested_value", "reason"],
+        additionalProperties: false,
       },
     },
-    required: ["suggestions"],
-    additionalProperties: false,
   },
+  required: ["suggestions"],
+  additionalProperties: false,
 };
 
 interface Proposal { item_code: string; field: string; suggested_value: string; reason: string }
@@ -142,8 +138,7 @@ export function checkProposals(items: Item[], proposals: Proposal[]): { kept: Fo
   return { kept, dropped };
 }
 
-async function aiChecks(items: Item[]): Promise<Found[]> {
-  const client = new Anthropic();
+async function aiChecks(ai: Ai, items: Item[]): Promise<Found[]> {
   const counts = new Map<string, number>();
   for (const i of items) if (i.category) counts.set(tidy(i.category), (counts.get(tidy(i.category)) ?? 0) + 1);
   const categoryList = [...counts].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c} (${n} items)`).join("\n");
@@ -151,26 +146,25 @@ async function aiChecks(items: Item[]): Promise<Found[]> {
   for (let at = 0; at < items.length; at += CHUNK) {
     const part = items.slice(at, at + CHUNK);
     const lines = part.map((i) => `${i.item_code} | ${tidy(i.item_name)} | ${i.category ? tidy(i.category) : "(none)"} | ${i.unit ?? ""}`).join("\n");
-    const response = await client.messages.create({
-      model: MODEL,
-      max_tokens: 16000,
+    const { said, stopped, usage } = await askForJson<{ suggestions?: Proposal[] }>(ai, ai.model, {
       system: SYSTEM,
-      messages: [{ role: "user", content: `The shop's categories:\n${categoryList}\n\nItems, as code | name | category | unit:\n${lines}` }],
-      output_config: { effort: "medium", format: FORMAT },
+      content: `The shop's categories:\n${categoryList}\n\nItems, as code | name | category | unit:\n${lines}`,
+      schema: SCHEMA, effort: "medium", maxTokens: 16000,
     });
-    console.error(`  [usage] ${response.usage.input_tokens} tokens in, ${response.usage.output_tokens} out, model ${MODEL}`);
-    if (response.stop_reason !== "end_turn") {
-      console.log(`Claude stopped early (${response.stop_reason}) on items ${at + 1} to ${at + part.length}; nothing saved for them.`);
+    console.error(`  [usage] ${usage.tokens_in} tokens in, ${usage.tokens_out} out, model ${usage.model}`);
+    if (!said) {
+      console.log(`${ai.provider} stopped early (${stopped}) on items ${at + 1} to ${at + part.length}; nothing saved for them.`);
       continue;
     }
-    const text = response.content.find((b): b is Anthropic.TextBlock => b.type === "text")?.text ?? "{}";
-    const proposals = (JSON.parse(text) as { suggestions?: Proposal[] }).suggestions ?? [];
+    const proposals = Array.isArray(said.suggestions) ? said.suggestions : [];
     const { kept, dropped } = checkProposals(items, proposals);
-    for (const why of dropped) console.log(`Dropped a proposal from Claude: ${why}`);
+    for (const why of dropped) console.log(`Dropped a proposal from the AI: ${why}`);
     found.push(...kept);
   }
   return found;
 }
+
+let ai: Ai | null = null;
 
 async function main() {
   const { options, has } = commandLine(["--shop"]);
@@ -183,7 +177,7 @@ async function main() {
     if (items.length === 0) throw new Error(`No items loaded for ${shop}.`);
 
     const found = ruleChecks(items);
-    if (!has("--no-ai")) found.push(...(await aiChecks(items)));
+    if (!has("--no-ai")) found.push(...(await aiChecks((ai = aiFor(shop)), items)));
 
     let added = 0;
     for (const f of found) {
@@ -203,8 +197,6 @@ async function main() {
 
 // Only when run as a command, so the checks above can be imported and tested on their own.
 if (process.argv[1]?.endsWith("suggest.ts")) main().catch((error) => {
-  if (error instanceof Anthropic.AuthenticationError) console.error("The Claude API key was not accepted. Check ANTHROPIC_API_KEY in .env.local");
-  else if (error instanceof Anthropic.APIError) console.error(`Claude API error ${error.status}: ${error.message}`);
-  else console.error((error as Error).message);
+  console.error(aiError(ai, error));
   process.exitCode = 1;
 });

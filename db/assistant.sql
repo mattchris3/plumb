@@ -60,3 +60,79 @@ $$;
 
 revoke all on function plumb.log_call(text, text, text, text, jsonb, boolean, integer) from public;
 revoke all on function plumb.verify_audit_log() from public;
+
+-- Every question asked through Ask Plumb, with its answer, the tools it called and what the automatic
+-- checks made of it. This is what the review step reads to decide what to test next. It survives reloads.
+create table if not exists plumb.answers (
+  id            bigint generated always as identity primary key,
+  at            timestamptz not null default now(),
+  shop          text not null,
+  actor         text not null,
+  role          text not null,
+  turn          integer not null default 1,      -- 1 is the first question of a conversation; higher is a follow-up
+  question      text not null,
+  answer        text not null,
+  tool_calls    jsonb not null default '[]',     -- [{tool, input, outcome: ok | refused | failed}]
+  flags         text[] not null default '{}',    -- what the automatic checks found; empty means nothing
+  untraced      text[] not null default '{}',    -- numbers in the answer that no tool returned
+  words         integer,
+  tokens_in     integer,
+  tokens_out    integer,
+  model         text,
+  verdict       text check (verdict in ('right', 'wrong')),   -- a person's call; empty until someone looks
+  note          text,
+  judged_by     text,
+  judged_at     timestamptz,
+  eval_id       text                             -- set once the question has been turned into a test
+);
+alter table plumb.answers add column if not exists audit jsonb;   -- the auditor's verdict: {verdict, problems: [{sentence, why}]}
+-- Which conversation an answer belongs to, so follow-up questions stay together. Answers saved before this
+-- column existed have none.
+alter table plumb.answers add column if not exists conversation text;
+create index if not exists answers_shop_conversation on plumb.answers (shop, conversation);
+alter table plumb.answers enable row level security;
+
+-- The conversations a person chose to keep, shown on the Sessions page. The questions and answers themselves
+-- stay in plumb.answers; taking a session off the list deletes nothing there.
+create table if not exists plumb.sessions (
+  shop      text not null,
+  id        text not null,                       -- the conversation in plumb.answers
+  actor     text not null,                       -- who kept it
+  title     text not null,                       -- its first question
+  saved_at  timestamptz not null default now(),
+  primary key (shop, id)
+);
+alter table plumb.sessions enable row level security;
+create index if not exists answers_shop_at on plumb.answers (shop, at);
+
+-- The assistant's login can add an answer and record a person's verdict on one, through these two
+-- functions only. It cannot read the table.
+drop function if exists plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text);
+create or replace function plumb.log_answer(p_shop text, p_actor text, p_role text, p_turn integer, p_question text,
+                                            p_answer text, p_tool_calls jsonb, p_flags text[], p_untraced text[],
+                                            p_words integer, p_tokens_in integer, p_tokens_out integer, p_model text, p_audit jsonb)
+returns bigint language sql security definer set search_path = plumb, pg_temp as $$
+  insert into plumb.answers (shop, actor, role, turn, question, answer, tool_calls, flags, untraced, words, tokens_in, tokens_out, model, audit)
+  values (p_shop, p_actor, p_role, p_turn, p_question, p_answer, p_tool_calls, p_flags, p_untraced, p_words, p_tokens_in, p_tokens_out, p_model, p_audit)
+  returning id
+$$;
+
+-- p_verdict is 'right', 'wrong', or null to take a verdict back. Returns false when the shop has no such answer.
+create or replace function plumb.judge_answer(p_id bigint, p_shop text, p_actor text, p_role text, p_verdict text, p_note text)
+returns boolean language plpgsql security definer set search_path = plumb, pg_temp as $$
+begin
+  update plumb.answers
+     set verdict = p_verdict, note = p_note,
+         judged_by = case when p_verdict is null then null else p_actor end,
+         judged_at = case when p_verdict is null then null else now() end
+   where id = p_id and shop = p_shop;
+  if not found then
+    return false;
+  end if;
+  perform plumb.log_call(p_shop, p_actor, p_role, 'answer_' || coalesce(p_verdict, 'unjudged'),
+                         jsonb_build_object('answer', p_id, 'note', p_note), true, 1);
+  return true;
+end $$;
+
+revoke all on function plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text, jsonb) from public;
+revoke all on function plumb.judge_answer(bigint, text, text, text, text, text) from public;

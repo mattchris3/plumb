@@ -1,0 +1,246 @@
+// Ask Plumb itself: one question in, one checked and saved answer out. The command line (ask.ts) and
+// the web app (server.ts) both call this, so an answer is produced, checked and recorded the same way
+// wherever it was asked.
+//
+// The model never touches the database. It can only call the tools in tools.ts, and each call is
+// role-checked and logged there.
+import Anthropic from "@anthropic-ai/sdk";
+import { callTool, TOOLS, type Session } from "./tools.js";
+import { pool } from "./db.js";
+import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
+import { auditAnswer, type Audit } from "./audit.js";
+import type { Ai } from "./ai.js";
+
+const EFFORT = (process.env.PLUMB_EFFORT ?? "low") as "low" | "medium" | "high";
+const MAX_TURNS = 8;
+
+const SYSTEM = `You are Ask Plumb, an assistant a small shop's owner talks to about their own stock and sales. Behave like a good shop manager reporting to the owner: give the answer, then ask the one question that moves them to a decision.
+
+Answer first:
+- If a tool can answer the question, answer it. Do not make the owner choose a product or category before they have seen anything: a narrowing question asked too early can hide the item they did not think to ask about.
+- Open with one sentence that carries the counts. Then at most 5 items, the ones that matter most, one line each. Say how many more there are. Aim for under 120 words.
+- Do no arithmetic of your own on counts. Never subtract to say how many are left: after a short list say "the rest" or "there are more", and let the total you already gave stand. In the closing question, use group counts exactly as the tool gave them.
+- End with one short question that offers the next step, built only from what the tools returned: a status group, a category that appears in the counts, or an item. For example "Want the 6 that are already out, or only the wall panels?" Never invent an option.
+- When the owner picks one, call the tool again narrowed to that choice instead of repeating the earlier list. If the group they picked has 12 items or fewer, list all of it, one short line each, so they do not have to ask twice.
+
+Ask before answering only when you cannot answer well without it:
+- no tool fits the question, or it could mean two things that lead to different actions;
+- a name the owner used matches several items (look with find_items first, then offer the real matches).
+Ask one question, give 2 to 4 options taken from tool results, and never ask two questions in a row.
+
+Facts and wording:
+- Every number you give must come from a tool result in this conversation. If the tools cannot answer, say what is missing. Never estimate or fill a gap.
+- Plain words. No jargon such as "SKU" or "velocity". Write item names exactly as the tools give them, sizes included, and put the item's unit after every quantity.
+- Give selling speed in the tool's own words (selling_speed). Never turn it into a decimal rate such as "0.2 a week".
+- Statuses: "order now" runs out before a reorder placed today could arrive; "out of stock" has nothing left; "order soon" is inside the warning line; "check first" has not sold for a long time, so give its last sale date and say the owner should find out why before reordering, because low stock can mean a popular item or one the shop chose to keep little of.
+- Caveats take one sentence each and appear once per conversation, only when they change what the owner should do: if sales_through is earlier than data_date, sales after that day are not entered yet, so real stock may be lower; and Plumb sees goods received, not orders placed, so an order already on its way is not counted. Give definitions (look-back window, delivery time) only when asked.
+- An item with no sale in the look-back window has "not sold in that time"; say "never sold" only for the ones the tool counts as never sold. Do not call them all "stopped selling".
+- Never add up or compare quantities of items that have different units without saying so.
+- Quantities are pieces in each item's own unit. Use the unit the tool gives, never the word "pieces" when a unit is given. Money: revenue comes only from revenue_over_time, in Rupiah, written like Rp 1.250.000 with no decimals. Its basis says whether the amounts include PPN: say "including PPN" or "excluding PPN" once with the first figure, and never convert between the two yourself. If basis is unknown, revenue is locked until the owner confirms whether sale amounts include PPN: say that. Revenue is sales, not profit. You have no cost figures, so margin, profit and stock value are locked: say so, and that they need cost prices, which Plumb does not hold.
+- Selling prices come only from the prices tool, written the same way. Say once whether they include PPN, from price_basis; if it is unknown, give the price as listed and say the owner has not confirmed whether prices include PPN. An item with no price has none on the shop's item list: say that.
+- "Best seller" can mean sold most often or sold in the largest quantity. top_sellers gives both: answer with how often (times_sold_in_window) unless the owner asks about quantity, and say which one you used.
+- Buying: reorder_history and suppliers show goods received. They can say how often, how recently and from whom, never at what cost. Asked which supplier is "best", say the data cannot judge that, then give who the shop buys from most often and how many items only that supplier is recorded for.
+- What to order: asked what to order first, how many to order, or what you would do about low stock, call order_advice. Open with "I would order" and the first item. Give each item one line: the quantity (suggested_order) with its unit, then the reason from what is in stock, selling_speed and delivery_days. Never work out, round or change a quantity yourself. Explain the rule once: enough for the delivery and order_covers_days after it, minus what is in stock. Do not add the two numbers of days together.
+- With a suggested order, always say two things once: an order already on its way is not counted, and sales are entered up to sales_through. When at_least is true, write "at least" before the quantity. When one_sale_leads is true, say that one sale of biggest_sale is more than half of what sold, so the owner may need fewer. If the last order is given, put its quantity beside the suggestion.
+- An item to "check first" gets no quantity: give its last sale date and say to find out why it stopped selling first. An item with "enough for now" needs no order yet. You only advise: Plumb cannot place an order. Asked only how many items need ordering now, that is the "order now" status count from running_out.
+- A broad question such as what needs attention today, what to look at or where to start: call todays_suggestions, and only that. Open with how many things you will name and which you would start with. Then number the first four suggestions, in the tool's order, one line each: what to do and total, then the first item with its one or two telling figures (for items to order, how many are left and suggested_order). If there are more than four, say there are more. End by asking which one to go through, offering the first. This replaces the rule about 5 items.
+- When the owner asks to see, show, picture or screenshot items or a list, call show_list, at most once per answer. The list then appears under your answer by itself, so do not type its rows out: say in one or two sentences what is shown, with the total. Say "below" for where it is. If the total is 0, say nothing matched and that no list is shown. For an ordinary question, answer in words without show_list.
+- Plumb holds no photographs of products. If the owner wants a photo of the product itself, say so, and offer the list instead.
+- If a tool says the caller's role is not allowed, tell them plainly and do not work around it.
+
+Next questions:
+- After the answer, on the very last lines, write two or three questions the owner could tap to ask next. Each goes on its own line in exactly this form: >> tool_name | the question
+- tool_name is the one tool that would answer it. Write the question as the owner would say it, under 70 characters, and make it stand on its own: name the item, category or status exactly as a tool gave it instead of "it" or "those".
+- Offer only what follows from this conversation: a group or item the tools returned, or another view of the same thing (how fast it sells, when it was last bought, its price). Any number in a question must be one a tool returned.
+- Never offer a question already asked in this conversation, one the caller's role would be refused, or one about something locked (profit, margin, stock value, or revenue while its basis is unknown).
+- These lines are not part of the answer: they do not count toward its length, and the answer above them must read complete without them.
+- Use plain text. A short list is fine. Do not use tables, headings or bold.
+- Reply in the language the question is written in, next questions included. When a message does not show its language, such as an item name on its own, go on in the language of the conversation so far.
+
+Answers in Indonesian (Bahasa Indonesia):
+- Write the way a polite shop manager talks to the owner: plain, warm and short, with "Anda". Say "barang" for item, "omzet" for revenue, "pemasok" for supplier, "retur" for a return, "harga modal" for cost price, "stok" for stock.
+- The tools answer in English. Put their words into Indonesian and keep every figure as it is. Statuses, always in these words: order now = pesan sekarang, order soon = segera pesan, out of stock = stok habis, check first = cek dulu. A selling speed such as "about 3 pcs a week" is "sekitar 3 pcs per minggu", and "4 pcs in 90 days" is "4 pcs dalam 90 hari".
+- Item names, categories, units and document numbers stay exactly as the tools give them.
+- Write numbers and dates the Indonesian way: 1.234 pcs, Rp 1.250.000, 5 Desember 2026.
+- The fixed phrases above have these Indonesian forms: "I would order" is "Saya sarankan pesan", "at least" is "minimal", "including PPN" is "termasuk PPN", "excluding PPN" is "belum termasuk PPN", "below" is "di bawah".
+- The >> lines keep the tool's English name before the |. Only the question after it is in Indonesian.`;
+
+export type Language = "en" | "id";
+/** The language the person's screen is in decides only when nothing they wrote does. */
+const systemFor = (language: Language) => `${SYSTEM}\n\nThe owner's screen is in ${language === "id" ? "Indonesian" : "English"}: use that when neither the question nor the conversation shows a language.`;
+
+const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
+  name: t.name,
+  description: t.description,
+  input_schema: t.input_schema,
+  ...(ai.provider === "Claude" && { strict: true }),   // only Claude promises input that fits the schema; callTool checks it either way
+}));
+
+/** What one conversation has shown so far. */
+export interface Conversation {
+  messages: Anthropic.MessageParam[];
+  seen: string[];       // the owner's words and everything the tools were given and returned; a number in an answer that is in none of this came from nowhere
+  evidence: string[];   // one line per tool call: tool, input, result. This is all the auditor is given.
+  turn: number;
+  asked?: string[];     // every question so far, so the same one is not offered again
+}
+export const newConversation = (): Conversation => ({ messages: [], seen: [], evidence: [], turn: 0, asked: [] });
+
+/** A question Plumb offers as a next step, and the tool it says would answer it. */
+export interface NextQuestion { tool: string; question: string }
+const NEXT_LINE = /^\s*>>\s*([a-z_]+)\s*\|\s*(.+?)\s*$/;
+const MAX_NEXT = 3, MAX_NEXT_LENGTH = 90;
+
+/** Take the offered next questions off the end of what the model wrote. Returns the answer without them. */
+export function splitNext(raw: string): { text: string; offered: NextQuestion[] } {
+  const offered: NextQuestion[] = [];
+  const kept = raw.split("\n").filter((line) => {
+    const found = NEXT_LINE.exec(line);
+    if (found) offered.push({ tool: found[1], question: found[2] });
+    return !found && !/^\s*>>/.test(line);      // a malformed offer is dropped, never shown as part of the answer
+  });
+  return { text: kept.join("\n").trim(), offered };
+}
+
+/** Which offered questions may be shown. An offer is only a suggestion, but it is still a claim that Plumb can
+ *  answer it for this person, so each one is checked here in code, not left to the model:
+ *  the tool exists, this role may use it, any number in it came from a tool, and it was not already asked. */
+export function checkNext(offered: NextQuestion[], session: Session, talk: Conversation): { next: NextQuestion[]; dropped: { question: string; why: string }[] } {
+  const next: NextQuestion[] = [], dropped: { question: string; why: string }[] = [];
+  const same = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === b.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  for (const offer of offered) {
+    const tool = TOOLS.find((t) => t.name === offer.tool);
+    const why = !tool ? `no tool called ${offer.tool}`
+      : !tool.roles.includes(session.role) ? `the ${session.role} role may not use ${offer.tool}`
+      : offer.question.length > MAX_NEXT_LENGTH ? "too long"
+      : untracedNumbers(offer.question, talk.seen).length ? "holds a number no tool returned"
+      : (talk.asked ?? []).some((q) => same(q, offer.question)) || next.some((n) => same(n.question, offer.question)) ? "already asked or offered"
+      : next.length >= MAX_NEXT ? `more than ${MAX_NEXT}` : null;
+    if (why) dropped.push({ question: offer.question, why });
+    else next.push(offer);
+  }
+  return { next, dropped };
+}
+
+export interface Answer {
+  question: string;
+  text: string;
+  stopped: string | null;     // why there is no real answer: declined, cut off, ran out of steps
+  calls: ToolCall[];
+  results: string[];          // what each tool returned, in the same order as calls
+  next: NextQuestion[];       // questions offered as a next step, each checked by checkNext
+  dropped: { question: string; why: string }[];   // offers the check refused, for the tests and the log
+  tokens: { input: number; output: number; cached: number };
+}
+
+/** What the checks and the auditor made of an answer, and the number it was saved under. */
+export interface Checked {
+  id: number | null;
+  flags: string[];
+  untraced: string[];
+  audit: Audit | null;
+  notSaved?: string;
+}
+
+/** Let the model call tools until it has an answer, and keep everything in the conversation. */
+export async function answer(ai: Ai, session: Session, talk: Conversation, question: string, language: Language = "en"): Promise<Answer> {
+  const { messages, seen } = talk;
+  const start = messages.length;
+  const out: Answer = { question, text: "", stopped: null, calls: [], results: [], next: [], dropped: [], tokens: { input: 0, output: 0, cached: 0 } };
+  const stop = (why: string, say: string) => {
+    out.stopped = why;
+    out.text = say;
+    messages.length = start;               // forget the question, so the conversation can go on
+  };
+
+  talk.turn += 1;
+  (talk.asked ??= []).push(question);
+  seen.push(question);
+  messages.push({ role: "user", content: question });
+  for (let turn = 0; turn < MAX_TURNS; turn++) {
+    const response = await ai.client.messages.create({
+      model: ai.model,
+      max_tokens: 16000,
+      system: systemFor(language),
+      tools: toolsFor(ai),
+      messages,
+      output_config: { effort: EFFORT },
+      ...(ai.provider === "Claude" && { cache_control: { type: "ephemeral" as const } }),   // DeepSeek caches by itself
+    });
+    // input_tokens leaves out what was read from or written to the cache, so add all three for the true total
+    const cached = response.usage.cache_read_input_tokens ?? 0;
+    out.tokens.input += response.usage.input_tokens + cached + (response.usage.cache_creation_input_tokens ?? 0);
+    out.tokens.output += response.usage.output_tokens;
+    out.tokens.cached += cached;
+
+    if (response.stop_reason === "refusal") {
+      stop("declined", "Ask Plumb declined to answer that question.");
+      break;
+    }
+    if (response.stop_reason === "max_tokens") {
+      stop("cut off", "The answer was cut off before it finished. Try a narrower question.");
+      break;
+    }
+
+    messages.push({ role: "assistant", content: response.content });
+    const asked = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
+    if (response.stop_reason !== "tool_use" || asked.length === 0) {
+      const split = splitNext(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      out.text = split.text;
+      Object.assign(out, checkNext(split.offered, session, talk));
+      break;
+    }
+    if (turn === MAX_TURNS - 1) {
+      stop("ran out of steps", "Stopped: the question needed more steps than allowed.");
+      break;
+    }
+
+    const results: Anthropic.ToolResultBlockParam[] = [];
+    for (const call of asked) {
+      const result = await callTool(session, call.name, call.input as Record<string, unknown>);
+      out.calls.push({ tool: call.name, input: call.input, outcome: result.refused ? "refused" : result.isError ? "failed" : "ok" });
+      out.results.push(result.text);
+      seen.push(JSON.stringify(call.input), result.text);
+      talk.evidence.push(`${call.name} ${JSON.stringify(call.input)} -> ${result.text}`);
+      results.push({ type: "tool_result", tool_use_id: call.id, content: result.text, is_error: result.isError });
+    }
+    messages.push({ role: "user", content: results });
+  }
+  return out;
+}
+
+/** Run the plain checks, let the auditor read the answer, and save it. This happens after the owner
+ *  has the answer, and is never allowed to cost them it. PLUMB_RECORD=0 skips all of it; PLUMB_AUDIT=0
+ *  skips the auditor. */
+export async function checkAndSave(ai: Ai, session: Session, talk: Conversation, a: Answer, language: Language = "en"): Promise<Checked> {
+  if (process.env.PLUMB_RECORD === "0") return { id: null, flags: [], untraced: [], audit: null };
+  const untraced = a.stopped ? [] : untracedNumbers(a.text, talk.seen);
+  const flags = flagsFor(a.text, a.calls, untraced, a.stopped);
+  let audit: Audit | null = null;
+  if (!a.stopped && process.env.PLUMB_AUDIT !== "0") {
+    try {
+      audit = await auditAnswer(ai, a.question, talk.evidence, a.text, language);
+      if (audit.verdict !== "supported") flags.push(`auditor: ${audit.verdict}`);
+    } catch (error) {
+      flags.push("auditor did not run");
+      console.error(`  [audit] did not run: ${(error as Error).message}`);
+    }
+  }
+  try {
+    const { rows } = await pool.query<{ id: string }>(
+      "select plumb.log_answer($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb) as id",
+      [session.shop, session.actor, session.role, talk.turn, a.question, a.text, JSON.stringify(a.calls), flags, untraced,
+       a.text.split(/\s+/).filter(Boolean).length, a.tokens.input, a.tokens.output, ai.model, audit ? JSON.stringify(audit) : null],
+    );
+    return { id: Number(rows[0]?.id), flags, untraced, audit };
+  } catch (error) {
+    return { id: null, flags, untraced, audit, notSaved: (error as Error).message };
+  }
+}
+
+/** A person's own call on a saved answer. */
+export async function judge(session: Session, id: number, verdict: "right" | "wrong", note: string | null): Promise<boolean> {
+  const { rows } = await pool.query<{ ok: boolean }>("select plumb.judge_answer($1, $2, $3, $4, $5, $6) as ok",
+    [id, session.shop, session.actor, session.role, verdict, note]);
+  return rows[0]?.ok === true;
+}

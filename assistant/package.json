@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "ask": "tsx src/ask.ts",
+    "web": "tsx src/server.ts",
     "mcp": "tsx src/mcp.ts",
     "suggest": "tsx src/suggest.ts",
     "decide": "tsx src/decide.ts",
+    "review": "tsx src/review.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
