@@ -9,6 +9,7 @@ import { callTool, TOOLS, type Session } from "./tools.js";
 import { pool } from "./db.js";
 import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
+import { askedAgain, givenBefore, NEED_RULES, readNeed, splitNeed, type AskedHow, type Need } from "./needs.js";
 import type { Ai } from "./ai.js";
 import { inOtherLanguage, languageOf, type Language } from "./language.js";
 
@@ -57,9 +58,10 @@ Next questions:
 - Never offer a question already asked in this conversation, one the caller's role would be refused, or one about something locked (profit, margin, stock value, or revenue while its basis is unknown).
 - These lines are not part of the answer: they do not count toward its length, and the answer above them must read complete without them.
 - Use plain text. A short list is fine. Do not use tables, headings or bold.
-- Reply in the language the question is written in, next questions included. When a message does not show its language, such as an item name on its own, go on in the language of the conversation so far.
+- Reply in the language the question is written in, next questions included. When a message does not show its language, such as an item name on its own, go on in the language of the conversation so far.`;
 
-Answers in Indonesian (Bahasa Indonesia):
+// Sent only when the answer is to be in Indonesian. Beside an English question, its set phrases found their way into the answer.
+const IN_INDONESIAN = `Answers in Indonesian (Bahasa Indonesia):
 - Write the way a polite shop manager talks to the owner: plain, warm and short, with "Anda". Say "barang" for item, "omzet" for revenue, "pemasok" for supplier, "retur" for a return, "harga modal" for cost price, "stok" for stock.
 - The tools answer in English. Put their words into Indonesian and keep every figure as it is. Statuses, always in these words: order now = pesan sekarang, order soon = segera pesan, out of stock = stok habis, check first = cek dulu. A selling speed such as "about 3 pcs a week" is "sekitar 3 pcs per minggu", and "4 pcs in 90 days" is "4 pcs dalam 90 hari".
 - Item names, categories, units and document numbers stay exactly as the tools give them.
@@ -72,7 +74,7 @@ const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" 
 /** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
 const answerIn = (question: string, earlier: string[], screen: Language): Language =>
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
-const systemFor = (language: Language) => `${SYSTEM}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
+const systemFor = (language: Language) => `${SYSTEM}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
 const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
   name: t.name,
@@ -88,6 +90,7 @@ export interface Conversation {
   evidence: string[];   // one line per tool call: tool, input, result. This is all the auditor is given.
   turn: number;
   asked?: string[];     // every question so far, so the same one is not offered again
+  needs?: { question: string; need: Need }[];   // what each of them was about
 }
 export const newConversation = (): Conversation => ({ messages: [], seen: [], evidence: [], turn: 0, asked: [] });
 
@@ -102,21 +105,22 @@ export function splitNext(raw: string): { text: string; offered: NextQuestion[] 
   const kept = raw.split("\n").filter((line) => {
     const found = NEXT_LINE.exec(line);
     if (found) offered.push({ tool: found[1], question: found[2] });
-    return !found && !/^\s*>>/.test(line);      // a malformed offer is dropped, never shown as part of the answer
+    return !found && !/^[\s`*_-]*>>/.test(line);      // a malformed offer is dropped, never shown as part of the answer
   });
   return { text: kept.join("\n").trim(), offered };
 }
 
 /** Which offered questions may be shown. An offer is only a suggestion, but it is still a claim that Plumb can
  *  answer it for this person, so each one is checked here in code, not left to the model:
- *  the tool exists, this role may use it, any number in it came from a tool, and it was not already asked. */
-export function checkNext(offered: NextQuestion[], session: Session, talk: Conversation): { next: NextQuestion[]; dropped: { question: string; why: string }[] } {
+ *  the tool exists, this role may use it, it is in the language of the answer, any number in it came from a tool, and it was not already asked. */
+export function checkNext(offered: NextQuestion[], session: Session, talk: Conversation, language: Language): { next: NextQuestion[]; dropped: { question: string; why: string }[] } {
   const next: NextQuestion[] = [], dropped: { question: string; why: string }[] = [];
   const same = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === b.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   for (const offer of offered) {
     const tool = TOOLS.find((t) => t.name === offer.tool);
     const why = !tool ? `no tool called ${offer.tool}`
       : !tool.roles.includes(session.role) ? `the ${session.role} role may not use ${offer.tool}`
+      : ![null, language].includes(languageOf(offer.question)) ? "in the other language"
       : offer.question.length > MAX_NEXT_LENGTH ? "too long"
       : untracedNumbers(offer.question, talk.seen).length ? "holds a number no tool returned"
       : (talk.asked ?? []).some((q) => same(q, offer.question)) || next.some((n) => same(n.question, offer.question)) ? "already asked or offered"
@@ -132,8 +136,11 @@ export interface Answer {
   text: string;
   stopped: string | null;     // why there is no real answer: declined, cut off, ran out of steps
   calls: ToolCall[];
+  slips: string[];            // names the model called that are no tool. Nothing ran, so nothing failed: it is told so and calls the right one
   results: string[];          // what each tool returned, in the same order as calls
   next: NextQuestion[];       // questions offered as a next step, each checked by checkNext
+  need: Need;                 // what the question was about, and whether the owner got it
+  again: boolean;             // the owner seems to have had to ask it again
   dropped: { question: string; why: string }[];   // offers the check refused, for the tests and the log
   tokens: { input: number; output: number; cached: number };
 }
@@ -151,7 +158,7 @@ export interface Checked {
 export async function answer(ai: Ai, session: Session, talk: Conversation, question: string, language: Language = "en"): Promise<Answer> {
   const { messages, seen } = talk;
   const start = messages.length;
-  const out: Answer = { question, text: "", stopped: null, calls: [], results: [], next: [], dropped: [], tokens: { input: 0, output: 0, cached: 0 } };
+  const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], need: readNeed(null, [], null), again: false, tokens: { input: 0, output: 0, cached: 0 } };
   const stop = (why: string, say: string) => {
     out.stopped = why;
     out.text = say;
@@ -159,6 +166,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
   };
 
   const say = answerIn(question, talk.asked ?? [], language);
+  let stated: string | null = null;   // the line on which Plumb says what the question was about
   let slip = -1;      // where in the conversation an answer in the wrong language stands
   talk.turn += 1;
   (talk.asked ??= []).push(question);
@@ -192,17 +200,19 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "assistant", content: response.content });
     const asked = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
     if (response.stop_reason !== "tool_use" || asked.length === 0) {
-      const text = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n");
+      const { text, line } = splitNeed(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      stated = line ?? stated;
       // Told the language, a model can still slip into another one. Then it is asked once to say the same again.
       if (slip < 0 && turn < MAX_TURNS - 1 && inOtherLanguage(splitNext(text).text, say)) {
         slip = messages.length - 1;
-        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep every figure and item name exactly as it is, and add nothing.` });
+        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep the line that starts with >> need as it is. Keep every figure and item name exactly as it is, and add nothing.` });
         continue;
       }
       if (slip >= 0) messages.splice(slip, 2);     // keep only the answer the owner sees, not the slip and the request
       const split = splitNext(text);
       out.text = split.text;
-      Object.assign(out, checkNext(split.offered, session, talk));
+      if (!out.text) stop("no answer", "Plumb had no answer that time. Please ask again.");
+      else Object.assign(out, checkNext(split.offered, session, talk, say));
       break;
     }
     if (turn === MAX_TURNS - 1) {
@@ -213,6 +223,11 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of asked) {
       const result = await callTool(session, call.name, call.input as Record<string, unknown>);
+      if (result.unknown) {
+        out.slips.push(call.name);
+        results.push({ type: "tool_result", tool_use_id: call.id, content: result.text, is_error: true });
+        continue;
+      }
       out.calls.push({ tool: call.name, input: call.input, outcome: result.refused ? "refused" : result.isError ? "failed" : "ok" });
       out.results.push(result.text);
       seen.push(JSON.stringify(call.input), result.text);
@@ -221,13 +236,16 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     }
     messages.push({ role: "user", content: results });
   }
+  out.need = readNeed(stated, out.calls, out.stopped, givenBefore(talk.needs ?? []), question);
+  out.again = askedAgain(question, out.need, talk.needs ?? []);
+  (talk.needs ??= []).push({ question, need: out.need });
   return out;
 }
 
 /** Run the plain checks, let the auditor read the answer, and save it. This happens after the owner
  *  has the answer, and is never allowed to cost them it. PLUMB_RECORD=0 skips all of it; PLUMB_AUDIT=0
  *  skips the auditor. */
-export async function checkAndSave(ai: Ai, session: Session, talk: Conversation, a: Answer, language: Language = "en"): Promise<Checked> {
+export async function checkAndSave(ai: Ai, session: Session, talk: Conversation, a: Answer, language: Language = "en", how: AskedHow = "typed"): Promise<Checked> {
   if (process.env.PLUMB_RECORD === "0") return { id: null, flags: [], untraced: [], audit: null };
   const untraced = a.stopped ? [] : untracedNumbers(a.text, talk.seen);
   const flags = flagsFor(a.text, a.calls, untraced, a.stopped);
@@ -247,7 +265,11 @@ export async function checkAndSave(ai: Ai, session: Session, talk: Conversation,
       [session.shop, session.actor, session.role, talk.turn, a.question, a.text, JSON.stringify(a.calls), flags, untraced,
        a.text.split(/\s+/).filter(Boolean).length, a.tokens.input, a.tokens.output, ai.model, audit ? JSON.stringify(audit) : null],
     );
-    return { id: Number(rows[0]?.id), flags, untraced, audit };
+    const id = Number(rows[0]?.id);
+    // The answer counts more than its label: a label that cannot be saved is said in the log and nowhere else.
+    await pool.query("select plumb.log_need($1, $2, $3, $4, $5, $6, $7, $8, $9)", [id, session.shop, a.need.need, a.need.result, a.need.reason, a.need.missing, how, a.again && how !== "next", a.need.by]   /* a tapped next step is not asking again */)
+      .catch((error) => console.error(`  [need] not saved: ${(error as Error).message}. Load a shop again (python3 db/load.py) to bring the database up to date.`));
+    return { id, flags, untraced, audit };
   } catch (error) {
     return { id: null, flags, untraced, audit, notSaved: (error as Error).message };
   }

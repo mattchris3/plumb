@@ -350,14 +350,15 @@ async function waitForCheck(x) {
   x.redraw?.();
 }
 
-async function ask(question, to = talk) {
+/** how: typed, or tapped as a "suggestion" or a "next" question. Kept apart, because what owners type says more about what they need. */
+async function ask(question, to = talk, how = "typed") {
   if (!question || to.busy) return;
   const x = { question, text: null, tools: [], checked: null };
   to.exchanges.push(x);
   to.busy = true;
   to.redraw?.();
   try {
-    Object.assign(x, await api("/api/ask", { question, conversation: to.conversation, language: LANGUAGE }));
+    Object.assign(x, await api("/api/ask", { question, conversation: to.conversation, language: LANGUAGE, how }));
     to.conversation = x.conversation;
     if (!x.stopped) waitForCheck(x);
   } catch (error) {
@@ -468,14 +469,14 @@ function askView(page, talk, top) {
   let briefing = page ? null : [];                 // null while it loads; stays empty if it cannot be read
   const brief = () => briefing?.length === 0 ? null : el("div", { class: "brief", role: "group", "aria-label": B.name },
     el("p", { class: "quiet" }, shop?.overview ? B.title(day(shop.overview.data_date), day(shop.overview.sales_through)) : "…"),
-    el("div", { class: "boxes" }, briefing ? briefing.slice(0, BOXES).map((l) => el("button", { type: "button", on: { click: () => ask(B[l.list].ask, talk) } },
+    el("div", { class: "boxes" }, briefing ? briefing.slice(0, BOXES).map((l) => el("button", { type: "button", on: { click: () => ask(B[l.list].ask, talk, "suggestion") } },
         el("b", {}, suggestionHead(l)), el("span", {}, suggestionDetail(l)), el("span", { class: "asks" }, B[l.list].ask)))
       : Array.from({ length: BOXES }, () => el("div", { class: "waiting", "aria-hidden": "true" }))),
     briefing ? el("a", { class: "seeAll", href: "#suggestions" }, B.seeAll(briefing.length)) : null);
   let loading = false;
   const loadBriefing = () => { loading = true; suggestions().then((lines) => { briefing = lines; }).catch(() => { briefing = []; })
     .finally(() => { if (!talk.exchanges.length) talk.redraw(); }); };
-  const examples = () => el("div", { class: "chips" }, S.ask.examples.filter((q) => !briefing?.slice(0, BOXES).some((l) => B[l.list].ask === q)).map((q) => el("button", { type: "button", on: { click: () => ask(q, talk) } }, q)));
+  const examples = () => el("div", { class: "chips" }, S.ask.examples.filter((q) => !briefing?.slice(0, BOXES).some((l) => B[l.list].ask === q)).map((q) => el("button", { type: "button", on: { click: () => ask(q, talk, "suggestion") } }, q)));
   const copy = (x) => { const b = el("button", { class: "copy", type: "button", on: { click: async () => {
     try { await navigator.clipboard.writeText(x.text); b.textContent = S.ask.copied; setTimeout(() => { b.textContent = S.ask.copy; }, 1500); } catch { /* no clipboard here */ } } } }, S.ask.copy); return b; };
   const grow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; };
@@ -506,7 +507,7 @@ function askView(page, talk, top) {
           // Next questions Plumb offered, under the newest answer only. A tap asks it like a typed question.
           x.text !== null && x === talk.exchanges.at(-1) && x.next?.length && !talk.busy
             ? el("div", { class: "chips nextRow", role: "group", "aria-label": S.ask.next }, el("span", { class: "quiet" }, S.ask.next),
-                x.next.map((q) => el("button", { type: "button", on: { click: () => ask(q, talk) } }, q))) : "",
+                x.next.map((q) => el("button", { type: "button", on: { click: () => ask(q, talk, "next") } }, q))) : "",
           x.text === null ? "" : el("div", { class: "afterWrap" }, x.failed ? null : copy(x), afterAnswer(x))])].filter(Boolean)));
     button.disabled = talk.busy;
     messages.scrollTop = empty ? 0 : messages.scrollHeight;
@@ -542,7 +543,7 @@ function suggestionsTab(chosen) {
   const main = el("section", { class: "detail" }, el("p", { class: "quiet" }, "…"));
   const side = el("aside", { class: "suggestList", "aria-label": G.all });
   const box = el("div", { class: "suggestTab" + (chosen ? " opened" : "") }, main, side);
-  const put = (q) => { if (talk.busy) return; newChat(); location.hash = "#ask"; ask(q); };   // starts a new chat; the one before is only kept if it was saved as a session
+  const put = (q) => { if (talk.busy) return; newChat(); location.hash = "#ask"; ask(q, talk, "suggestion"); };   // starts a new chat; the one before is only kept if it was saved as a session
   suggestions().then((all) => {
     const at = all.find((l) => l.list === chosen) ?? all[0];
     if (!at) { main.replaceChildren(el("p", { class: "empty" }, G.none)); side.remove(); box.classList.add("opened"); return; }

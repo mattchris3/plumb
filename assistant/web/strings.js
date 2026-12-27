@@ -561,7 +561,7 @@ export const EN = {
       },
       about: {
         "stray spaces": "A name with a space at the start, the end or doubled in the middle. It looks the same on screen but splits one item into two when searching.",
-        "category typed two ways": "The same category written with different capitals or spacing, so its items are split across two groups.",
+        "category typed two ways": "The same category written with different capitals or spacing. Plumb already counts them as one.",
         "unit typed two ways": "The same unit written two ways, so quantities that belong together are kept apart.",
         "wrong category": "An item whose name says it belongs somewhere else than the category it is filed under.",
         "misspelt name": "A name that looks like a typing slip next to the other names around it.",

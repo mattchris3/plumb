@@ -16,7 +16,11 @@ select shop, max(as_of) as data_date from plumb.stock group by shop;
 -- The shop's items with accepted suggestions applied. Every other view reads items through this one.
 -- A correction only applies while the shop's own value is still the one the suggestion was made about,
 -- so if the shop fixes it at the source, the source wins.
+-- A category typed two ways, such as "Wall panel" and "WALL PANEL", is one category under its commonest spelling, so that
+-- totals per category are whole. Only capitals and spaces are looked past: "Wallboard" stays a category of its own.
+-- original_category keeps what the shop's file says.
 create or replace view plumb.v_items as
+with corrected as (
 select i.shop, i.item_code, i.item_kind, i.selling_price,
        coalesce(n.suggested_value, i.item_name) as item_name,
        coalesce(c.suggested_value, i.category)  as category,
@@ -34,7 +38,17 @@ left join lateral (select suggested_value from plumb.suggestions s
 left join lateral (select suggested_value from plumb.suggestions s
   where s.shop = i.shop and s.item = i.item_code and s.field = 'unit' and s.status = 'accepted'
     and s.suggested_value is not null and s.current_value is not distinct from i.unit
-  order by s.decided_at desc limit 1) u on true;
+  order by s.decided_at desc limit 1) u on true
+), spelled as (
+  select shop, lower(regexp_replace(btrim(category), '\s+', ' ', 'g')) as same, regexp_replace(btrim(category), '\s+', ' ', 'g') as category, count(*) as items
+  from corrected where btrim(category) <> '' group by 1, 2, 3
+), usual as (
+  select distinct on (shop, same) shop, same, category from spelled order by shop, same, items desc, category = upper(category), category
+)
+select c.shop, c.item_code, c.item_kind, c.selling_price, c.item_name, coalesce(w.category, c.category) as category, c.unit,
+       c.original_name, c.original_category, c.original_unit
+from corrected c
+left join usual w on w.shop = c.shop and w.same = lower(regexp_replace(btrim(c.category), '\s+', ' ', 'g'));
 
 -- Suggestions with the item's name, for listing.
 create or replace view plumb.v_suggestions as

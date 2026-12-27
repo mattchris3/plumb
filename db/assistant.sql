@@ -92,6 +92,22 @@ alter table plumb.answers add column if not exists conversation text;
 create index if not exists answers_shop_conversation on plumb.answers (shop, conversation);
 alter table plumb.answers enable row level security;
 
+-- What each question was about and whether the owner got it, worked out in assistant/src/needs.ts. It stands apart from
+-- plumb.answers so that the labels can be made again without touching what was asked and said.
+create table if not exists plumb.needs (
+  answer_id  bigint primary key references plumb.answers on delete cascade,
+  shop       text not null,
+  need       text not null check (need ~ '^[a-z_]{1,20}$'),   -- one of NEEDS in needs.ts, such as what_to_buy
+  result     text not null check (result in ('answered', 'partly', 'not_answered')),
+  reason     text check (reason ~ '^[a-z_]{1,20}$'),          -- why not, one of REASONS
+  missing    text,                                -- a few words on what was asked for and not given
+  asked_how  text not null check (asked_how in ('typed', 'suggestion', 'next')),
+  again      boolean not null default false,      -- the owner seems to have had to ask again: a clue, not proof
+  labelled_by text not null check (labelled_by in ('plumb', 'code', 'person'))
+);
+create index if not exists needs_shop on plumb.needs (shop, need);
+alter table plumb.needs enable row level security;
+
 -- The conversations a person chose to keep, shown on the Sessions page. The questions and answers themselves
 -- stay in plumb.answers; taking a session off the list deletes nothing there.
 create table if not exists plumb.sessions (
@@ -132,6 +148,21 @@ begin
   perform plumb.log_call(p_shop, p_actor, p_role, 'answer_' || coalesce(p_verdict, 'unjudged'),
                          jsonb_build_object('answer', p_id, 'note', p_note), true, 1);
   return true;
+end $$;
+
+-- Label an answer that was just saved. It can only label an answer of the same shop, once, and it returns nothing.
+create or replace function plumb.log_need(p_answer bigint, p_shop text, p_need text, p_result text, p_reason text, p_missing text, p_how text, p_again boolean, p_by text)
+returns void language sql security definer set search_path = plumb, pg_temp set lock_timeout = '2s' as $$
+  insert into plumb.needs (answer_id, shop, need, result, reason, missing, asked_how, again, labelled_by)
+  select id, shop, p_need, p_result, p_reason, left(p_missing, 80), p_how, p_again, p_by from plumb.answers where id = p_answer and shop = p_shop and p_by <> 'person'
+  on conflict (answer_id) do nothing
+$$;
+revoke all on function plumb.log_need(bigint, text, text, text, text, text, text, boolean, text) from public;
+-- The assistant's login exists already in a shop that was set up before this function did.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'plumb_reader') then
+    grant execute on function plumb.log_need(bigint, text, text, text, text, text, text, boolean, text) to plumb_reader;
+  end if;
 end $$;
 
 revoke all on function plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text, jsonb) from public;

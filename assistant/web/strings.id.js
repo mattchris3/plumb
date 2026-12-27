@@ -541,7 +541,7 @@ export const ID = {
       },
       about: {
         "stray spaces": "Nama dengan spasi di awal, di akhir, atau ganda di tengah. Di layar terlihat sama, tetapi saat dicari satu barang terpecah menjadi dua.",
-        "category typed two ways": "Kategori yang sama ditulis dengan huruf besar atau spasi berbeda, jadi barangnya terpecah ke dua kelompok.",
+        "category typed two ways": "Kategori yang sama ditulis dengan huruf besar atau spasi berbeda. Plumb sudah menghitungnya sebagai satu kategori.",
         "unit typed two ways": "Satuan yang sama ditulis dengan dua cara, jadi jumlah yang seharusnya digabung malah terpisah.",
         "wrong category": "Barang yang dari namanya seharusnya masuk kategori lain.",
         "misspelt name": "Nama yang tampaknya salah ketik dibanding nama lain di sekitarnya.",
@@ -672,6 +672,7 @@ const SENTENCES = [
   [/^The (.+) account has run out of credit\.$/, (_, w) => `Saldo akun ${w} sudah habis.`], [/^The (.+) API returned an error \((.+)\)\. Try again\.$/, (_, w, e) => `Layanan ${w} sedang bermasalah (${e}). Coba lagi.`],
   // when there is no answer
   [/^Ask Plumb declined to answer that question\.$/, () => "Tanya Plumb tidak bisa menjawab pertanyaan itu."],
+  [/^Plumb had no answer that time\. Please ask again\.$/, () => "Plumb belum punya jawaban kali ini. Silakan tanya lagi."],
   [/^The answer was cut off before it finished\. Try a narrower question\.$/, () => "Jawabannya terpotong sebelum selesai. Coba pertanyaan yang lebih sempit."],
   [/^Stopped: the question needed more steps than allowed\.$/, () => "Berhenti: pertanyaan ini butuh langkah lebih banyak dari yang diizinkan."],
 ];

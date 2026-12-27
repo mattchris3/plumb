@@ -97,6 +97,9 @@ This is an early version. Everything below runs on made-up data that ships with 
 - In a conversation the owner can type `/wrong` and why. `npm run review` lists the answers that were
   flagged or marked wrong, and `npm run review -- test <number>` turns one into a test question in
   `evals/private/`, where a person writes its correct answer as SQL. `run.py` asks those too.
+- Every answer also gets a note of what the owner was trying to do, whether they got it, and if not, why (`plumb.needs`,
+  written in `assistant/src/needs.ts`). Counted by day, week and month, it shows which needs Plumb should meet next.
+  A person reads the notes and decides. Nothing in Plumb changes by itself because of them.
 - This is not model training and nothing adjusts itself. Real questions decide what gets tested; a
   person decides what to change; the tests show whether the change helped.
 

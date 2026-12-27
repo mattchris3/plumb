@@ -39,10 +39,12 @@ async function reply(ai: Ai, session: Session, talk: Conversation, question: str
     console.error(`  [tool] ${call.tool} ${JSON.stringify(call.input)}${call.outcome === "ok" ? "" : ` (${call.outcome})`}`);
     if (process.env.PLUMB_SHOW_RESULTS) console.error(`  [result] ${a.results[i]}`);   // the evals use this to trace every number
   });
+  for (const s of a.slips) console.error(`  [slip] ${ai.provider} called ${s}, which is no tool, and was told so`);
   if (earlier) console.error(`  [earlier answer] ${a.text.replace(/\s+/g, " ")}`);   // only the last answer is the output
   else console.log(a.text);
   for (const n of a.next) console.error(`  [next] ${n.tool} | ${n.question}`);
   for (const d of a.dropped) console.error(`  [next dropped] ${d.why}: ${d.question}`);
+  if (process.env.PLUMB_SHOW_RESULTS) console.error(`  [need] ${a.need.need} | ${a.need.result} | ${a.need.reason ?? "-"} | ${a.need.missing ?? "-"}${a.again ? " | asked again" : ""}`);
   console.error(`  [usage] ${a.tokens.input} tokens in (${a.tokens.cached} from cache), ${a.tokens.output} out, model ${ai.model}`);
 
   const checked = await checkAndSave(ai, session, talk, a);

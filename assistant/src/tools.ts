@@ -512,9 +512,9 @@ export function withoutNullWords(schema: { properties?: unknown }, input: Input)
     [name, typeof value === "string" && /^\s*(null|undefined)?\s*$/i.test(value) && [known[name]?.type ?? []].flat().includes("null") ? null : value]));
 }
 
-export async function callTool(session: Session, name: string, given: Input): Promise<{ text: string; isError: boolean; refused?: boolean }> {
+export async function callTool(session: Session, name: string, given: Input): Promise<{ text: string; isError: boolean; refused?: boolean; unknown?: boolean }> {
   const tool = TOOLS.find((t) => t.name === name);
-  if (!tool) return { text: `There is no tool called ${name}.`, isError: true };
+  if (!tool) return { text: `There is no tool called ${name}. Call one of the tools you were given by its own name.`, isError: true, unknown: true };
   const input = withoutNullWords(tool.input_schema, given);
 
   const allowed = tool.roles.includes(session.role);

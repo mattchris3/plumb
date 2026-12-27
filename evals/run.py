@@ -2,8 +2,13 @@
 
     python3 evals/run.py <shop name>                  run every question
     python3 evals/run.py <shop name> --only data-date run one
+    python3 evals/run.py <shop name> --only data-date,need-   run several, with a comma between them
     python3 evals/run.py <shop name> --only id-       run every question whose name starts with id- (the Indonesian ones)
     python3 evals/run.py <shop name> --dry            show the questions and correct answers, ask nothing
+
+A question with "need" also checks what Plumb noted the question was about, and whether it was answered (assistant/src/needs.ts).
+That is counted apart: a wrong note does not fail an answer that is right, unless the question says "note: must",
+for a question whose answer has no fact to check.
 
 A question with "first" is a follow-up: the questions under first are asked in the same session before it,
 and only the answer to the follow-up is scored.
@@ -61,9 +66,14 @@ def whole(text, phrase):
     return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text) is not None
 
 
+WORDED = dict(zip("123456789", "satu dua tiga empat lima enam tujuh delapan sembilan".split()))
+
+
 def holds(answer, value):
     """Is this value in the answer? A number must stand alone: 12 is not found inside 120, 1.2 or 2026-12-05."""
     value = plain(str(value)).strip()
+    if value in WORDED and re.search(rf"(?<!salah )\b{WORDED[value]}\b", answer):      # "satu tidak cocok" says 1, "salah satu" does not
+        return True
     if re.fullmatch(r"\d+", value):
         return re.search(rf"(?<![\d.,/-]){value}(?![\d/-]|[.,]\d)", answer) is not None
     return value in answer
@@ -117,6 +127,9 @@ EVERYDAY = {
 }
 
 
+SET_PHRASES = re.compile(r"\b(saya sarankan|pesan sekarang|segera pesan|stok habis|cek dulu|termasuk ppn|omzet|pemasok)\b", re.I)
+
+
 def wrong_language(question, answer):
     """The answer's language, if it is clearly not the question's. None when it is right or cannot be told."""
     def words(text):
@@ -126,12 +139,16 @@ def wrong_language(question, answer):
     if asked["English"] == asked["Indonesian"]:
         return None
     wanted, other = ("English", "Indonesian") if asked["English"] > asked["Indonesian"] else ("Indonesian", "English")
-    return other if said[other] >= 3 and said[other] > 2 * said[wanted] else None
+    if said[other] >= 3 and said[other] > 2 * said[wanted]:
+        return other
+    # one set phrase of Plumb's Indonesian in an English answer is a slip too, however much English stands around it
+    return "part Indonesian" if wanted == "English" and SET_PHRASES.search(answer) else None
 
 
 def follow_offer(shop, role, question, first, got):
     """A test of the next questions Plumb offers: take the first one it offered and ask it in the same session.
-    It passes when the offer gets a real answer worked out from a tool, with nothing refused or failed."""
+    It passes when the offer gets a real answer worked out from a tool, with nothing refused or failed. The tool may
+    have been called for the question before it, but then every number in the answer must be in what that tool returned."""
     if not got["offers"]:
         return ["offered no next question"]
     offer = got["offers"][0]
@@ -141,11 +158,23 @@ def follow_offer(shop, role, question, first, got):
     if then["crashed"] or not then["answer"]:
         wrong.append(f'the offered question "{offer}" got no answer')
     elif not then["tool_lines"]:
-        wrong.append(f'the offered question "{offer}" was answered without a tool')
+        returned = [l for l in then["results"] if l.lstrip().startswith("[result]")]     # what tools gave, not what Plumb said
+        loose = untraced_numbers(then["answer"], returned)
+        if not numbers_in(then["answer"]) or loose:
+            wrong.append(f'the offered question "{offer}" was answered without a tool' + (", with numbers no tool returned: " + ", ".join(loose[:5]) if loose else ""))
     bad = [l for l in then["tool_lines"] if l.rstrip().endswith(("(refused)", "(failed)"))]
     if bad:
         wrong.append(f'the offered question "{offer}" hit a refused or failed tool')
     return wrong
+
+
+def noted_right(case, noted):
+    """Did Plumb note the need and the result this question should have? None when the question does not say."""
+    if not case.get("need"):
+        return None
+    need, results = (x.strip() for x in case["need"].split(","))
+    said = [x.strip() for x in noted.split("|")] + ["", ""]
+    return said[0] == need and said[1] in results.split("|")
 
 
 def numbers_in(text):
@@ -179,7 +208,9 @@ def ask(shop, role, question, first=()):
     cached = re.findall(r"\[usage\] .*\((\d+) from cache\)", done.stderr)
     return {"model": model[-1] if model else None, "tokens_cached": sum(map(int, cached)), "answer": done.stdout.strip(), "crashed": done.returncode != 0, "errors": done.stderr.strip()[-400:],
             "tool_lines": [l.strip() for l in last if "[tool]" in l],
+            "slips": [l.split("[slip]", 1)[1].strip() for l in last if "[slip]" in l],
             "results": [l for l in lines if "[result]" in l or "[tool]" in l or "[earlier" in l],
+            "need": next((l.split("[need]", 1)[1].strip() for l in last if "[need]" in l), ""),
             "offers": [l.split("|", 1)[1].strip() for l in last if "[next] " in l and "|" in l],
             "dropped": [l.split("[next dropped]", 1)[1].strip() for l in last if "[next dropped]" in l],
             "tokens_in": sum(int(u[0]) for u in usage) if usage else None, "tokens_out": sum(int(u[1]) for u in usage) if usage else None,
@@ -206,7 +237,7 @@ def main():
         if waiting:
             print(f"waiting for a correct answer in {own}: {', '.join(waiting)}")
         cases += [c for c in real if (c.get("sql") or "").strip()]
-    cases = [c for c in cases if only in (None, c["id"]) or only.endswith("-") and c["id"].startswith(only)]
+    cases = [c for c in cases if only is None or any(o == c["id"] or o.endswith("-") and c["id"].startswith(o) for o in only.split(","))]
 
     results, report, skipped, broken = [], [], [], []
     for case in cases:
@@ -249,15 +280,20 @@ def main():
             wrong = follow_offer(shop, case.get("role", "owner"), question, first, got)
         else:
             wrong = score(case, expected, got["answer"], got["tool_lines"])
+            if case.get("note") == "must" and not noted_right(case, got["need"]):
+                wrong.append(f"noted as {got['need'] or 'nothing'}, should be {case['need']}")
             failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
             if failed_tools:
                 wrong.append("a tool failed: " + ", ".join(failed_tools))
         other = wrong_language(question, got["answer"])
         if other:
             wrong.append(f"answered in {other}")
+        strange = [o for o in got["offers"] if wrong_language(question, o)]
+        if strange:
+            wrong.append(f'offered in the other language: "{strange[0]}"')
         untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
         words = len(got["answer"].split())
-        results.append({"id": case["id"], "wrong": wrong, "untraced": untraced, "words": words, **got})
+        results.append({"id": case["id"], "wrong": wrong, "untraced": untraced, "words": words, "noted": noted_right(case, got["need"]), "expected_need": case.get("need"), **got})
         print(f"{'FAILED ' if wrong else 'passed '}  {case['id']}  ({got['seconds']:.0f}s)"
               f"{'  ' + '; '.join(wrong) if wrong else ''}"
               f"{'  [check by hand: ' + ', '.join(untraced) + ']' if untraced else ''}")
@@ -265,6 +301,9 @@ def main():
                    f"Correct answer from SQL ({check}): {'; '.join(expected)}", "",
                    "Tool calls: " + ("; ".join(l.replace('[tool] ', '') for l in got["tool_lines"]) or "none"), "",
                    "Ask Plumb said:", "", got["answer"], ""]
+        report += [f"Noted as: {got['need'] or 'nothing'}" + (f" (should be {case['need']})" if case.get("need") else ""), ""]
+        if got["slips"]:
+            report += ["Slip, nothing ran: " + "; ".join(got["slips"]), ""]
         if wrong:
             report += ["What went wrong: " + "; ".join(wrong), ""]
         if untraced:
@@ -293,11 +332,13 @@ def main():
         f"{sum(1 for r in results if r['words'] > WORD_LIMIT)} answers ran over {WORD_LIMIT} words.",
         f"{sum(1 for r in results if r['offers'])} of {len(results)} answers offered next questions "
         f"({sum(len(r['offers']) for r in results)} in all). The code check dropped {sum(len(r['dropped']) for r in results)} more before they were shown.",
+        *([f"In {sum(1 for r in results if r['slips'])} answers the AI first called a name that is no tool. Nothing ran, and it then went on; that costs a few seconds and is not counted as a failure."] if any(r["slips"] for r in results) else []),
         f"Answered by {', '.join(sorted({r['model'] for r in results if r['model']})) or 'no model'}.",
         f"Per question on average: {sum(r['tokens_in'] for r in measured) // m} tokens in "
         f"({sum(r['tokens_cached'] for r in measured) // m} of them from cache), "
         f"{sum(r['tokens_out'] for r in measured) // m} tokens out, {sum(r['seconds'] for r in results) / n:.0f} seconds "
         f"(one run each; seconds include starting the command).",
+        *([f"What the question was about was noted right for {sum(1 for r in results if r['noted'])} of {sum(1 for r in results if r['noted'] is not None)}."] if any(r["noted"] is not None for r in results) else []),
         "A pass means the asked-for fact is in the answer. The correct answers come from the same views the tools read, "
         "so this does not test the views themselves.",
     ]
@@ -306,7 +347,9 @@ def main():
                           f"Load the shop again (python3 db/load.py) so its views are rebuilt, then run this again.")
     failures = [f"- {r['id']}: {'; '.join(r['wrong'])}" for r in results if r["wrong"]] + broken
     by_hand = [f"- {r['id']}: {', '.join(r['untraced'])}" for r in results if r["untraced"]]
+    noted = [f"- {r['id']}: {r['need'] or 'nothing'} (should be {r['expected_need']})" for r in results if r["noted"] is False]
     print("\n" + "\n".join(summary + (["Failures:"] + failures if failures else [])
+                           + (["Noted wrong:"] + noted if noted else [])
                            + (["Numbers to check by hand:"] + by_hand if by_hand else [])))
 
     os.makedirs(os.path.join(HERE, "reports"), exist_ok=True)
@@ -315,12 +358,13 @@ def main():
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join([f"# Ask Plumb eval, {shop}, {stamp}", ""] + summary + [""]
                           + (["Failures:", ""] + failures + [""] if failures else [])
+                          + (["Noted wrong:", ""] + noted + [""] if noted else [])
                           + (["Numbers to check by hand:", ""] + by_hand + [""] if by_hand else []) + report))
     # The same result as figures, for the Accuracy page in the web app. Same folder, so git ignores it too.
     with open(path[:-3] + ".json", "w", encoding="utf-8") as f:
         json.dump({"shop": shop, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "partial": only is not None,
                    "questions": len(results), "passed": len(passed), "broken": len(broken), "traced": len(clean), "skipped": skipped,
-                   "over_words": sum(1 for r in results if r["words"] > WORD_LIMIT),
+                   "noted": sum(1 for r in results if r["noted"]), "noted_of": sum(1 for r in results if r["noted"] is not None), "over_words": sum(1 for r in results if r["words"] > WORD_LIMIT),
                    "offers": sum(len(r["offers"]) for r in results), "offers_dropped": sum(len(r["dropped"]) for r in results),
                    "models": sorted({r["model"] for r in results if r["model"]}),
                    "tokens_in": sum(r["tokens_in"] for r in measured) // m, "tokens_out": sum(r["tokens_out"] for r in measured) // m,

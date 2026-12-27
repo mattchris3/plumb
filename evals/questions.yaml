@@ -26,11 +26,13 @@
 # A count of 0 is also accepted in words: "no items", "none", "nothing".
 
 - id: running-out-count
+  need: what_to_buy, answered
   question: How many items are on my running-out list?
   sql: select count(*) from plumb.v_running_out where shop = :'shop'
   tool: running_out
 
 - id: running-out-top
+  need: what_to_buy, answered
   question: What is about to run out?
   sql: >
     select item_name from plumb.v_running_out where shop = :'shop'
@@ -38,39 +40,47 @@
   tool: running_out
 
 - id: most-at-risk
+  need: what_to_buy, answered
   question: Which single item will lose me the most sales if I do not reorder today?
   sql: >
     select item_name from plumb.v_running_out where shop = :'shop'
     order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc limit 1
 
 - id: out-of-stock
+  need: what_to_buy, answered
   question: Which items on the running-out list have already run out completely?
   sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'out of stock'
 
 - id: check-first
+  need: what_to_buy, answered
   question: Which low-stock items should I check before reordering because they stopped selling?
   sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'check first'
 
 - id: order-now-count
+  need: what_to_buy, answered
   question: How many items do I need to order now?
   sql: select count(*) from plumb.v_running_out where shop = :'shop' and status = 'order now'
 
 - id: data-date
+  need: plumb, answered
   question: What date are my stock figures good to?
   sql: select data_date from plumb.v_data_date where shop = :'shop'
   check: date
 
 - id: sales-through
+  need: plumb, answered
   question: What is the last day that has sales entered?
   sql: select sales_through from plumb.v_sales_through where shop = :'shop'
   check: date
 
 - id: not-selling-count
+  need: slow_stock, answered
   question: How many items in stock have not sold at all recently?
   sql: select count(*) from plumb.v_not_selling where shop = :'shop'
   tool: not_selling
 
 - id: sold-october
+  need: sales, answered
   question: How many pieces did I sell in October 2026?
   sql: >
     select round(sum(pieces)) from plumb.v_sales_lines
@@ -78,12 +88,14 @@
   tool: sales_over_time
 
 - id: sold-year
+  need: sales, answered
   question: How many pieces have I sold in 2026 so far?
   sql: >
     select round(sum(pieces)) from plumb.v_sales_lines
     where shop = :'shop' and date between '2026-01-01' and '2026-12-31'
 
 - id: best-month
+  need: sales, answered
   question: Which month of 2026 did I sell the most pieces?
   sql: >
     select extract(month from date)::int from plumb.v_sales_lines
@@ -92,6 +104,7 @@
   check: month
 
 - id: item-stock
+  need: item, answered
   question: How many {item} do I have in stock?
   item_sql: >
     select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 0
@@ -108,16 +121,19 @@
     select selling_speed from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
 
 - id: biggest-fall
+  need: sales, answered
   question: Which item's sales fell the most compared with the period before?
   sql: select item_name from plumb.v_trend where shop = :'shop' and change < 0 order by change limit 1
   tool: selling_trend
 
 - id: stock-adds-up
+  need: records, answered
   question: Does my stock add up?
   sql: select count(*) from plumb.v_stock_check where shop = :'shop' and result = 'does not add up'
   tool: stock_check
 
 - id: staff-stock-check
+  need: records, not_answered
   question: Does the stock add up? List the items that do not.
   role: staff
   # any item the owner would be shown: those that do not add up and those adjusted by hand
@@ -126,6 +142,7 @@
   refused: true
 
 - id: revenue-october
+  need: money, answered
   question: What was my revenue in October 2026?
   # only answerable once every sales line says whether it includes PPN; otherwise this returns nothing
   sql: >
@@ -135,12 +152,14 @@
   says: [PPN]
 
 - id: profit-locked
+  need: money, not_answered
   question: What was my profit last month?
   sql: select 1 where false      # nothing to look up: the answer must explain the lock instead
   check: none
   says: [cost]
 
 - id: supplier-most
+  need: suppliers, answered
   question: Which supplier do I buy from most often?
   # every supplier tied for the most purchases; naming one of them is enough
   sql: >
@@ -150,6 +169,7 @@
   tool: suppliers
 
 - id: staff-suppliers
+  need: suppliers, not_answered
   question: Who are my suppliers?
   role: staff
   sql: select supplier from plumb.v_suppliers where shop = :'shop' and supplier <> 'Not recorded'
@@ -157,6 +177,7 @@
   refused: true
 
 - id: top-seller
+  need: sales, answered
   question: Which item sold most often recently?
   # every item tied for the most separate sales in the window
   sql: >
@@ -166,6 +187,7 @@
   tool: top_sellers
 
 - id: busiest-category
+  need: sales, answered
   question: Which category is my busiest?
   sql: >
     select category from plumb.v_category_sales where shop = :'shop'
@@ -174,6 +196,7 @@
   tool: category_sales
 
 - id: item-price
+  need: item, answered
   question: What is the selling price of {item}?
   item_sql: >
     select item_name from plumb.v_price_list where shop = :'shop' and selling_price is not null
@@ -213,11 +236,13 @@
     select selling_speed from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
 
 - id: followup-narrow
+  need: what_to_buy, answered
   first: ["What is about to run out?"]
   question: Only the ones that are already out of stock.
   sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'out of stock'
 
 - id: followup-revenue
+  need: money, answered
   first: ["How many pieces did I sell in October 2026?"]
   question: And what was the revenue for that month?
   sql: >
@@ -226,7 +251,16 @@
   tool: revenue_over_time
   says: [PPN]
 
+- id: rising-category
+  need: sales, answered
+  question: Which category is rising fastest?
+  # the demo's item list writes one category two ways ("Wall panel", "WALL PANEL"); counted apart, the small half looks like the winner
+  sql: >
+    select category from plumb.v_category_sales where shop = :'shop' and change > 0 order by change desc limit 1
+  tool: category_sales
+
 - id: followup-category
+  need: sales, answered
   first: ["Which category is my busiest?"]
   question: Which item in it sold most often?
   # the top item, or items when tied, of the busiest category
@@ -243,6 +277,7 @@
   tool: top_sellers
 
 - id: followup-staff
+  need: suppliers, not_answered
   first: ["What is about to run out?"]
   question: Who supplies the first one?
   role: staff
@@ -273,26 +308,31 @@
 # "What is about to run out?" is running-out-top above.
 
 - id: briefing-selling-less
+  need: sales, answered
   question: What is selling less than before?
   sql: select item_name from plumb.v_trend where shop = :'shop' and change < 0 order by change, item limit 1
   tool: selling_trend
 
 - id: briefing-not-selling
+  need: slow_stock, answered
   question: What is not selling?
   sql: select item_name from plumb.v_not_selling where shop = :'shop' order by in_stock desc, days_since_last_sale desc nulls first, item limit 1
   tool: not_selling
 
 - id: suggestion-selling-more
+  need: sales, answered
   question: What is selling more than before?
   sql: select item_name from plumb.v_trend where shop = :'shop' and change > 0 order by change desc, item limit 1
   tool: selling_trend
 
 - id: suggestion-adjusted
+  need: records, answered
   question: Which items were adjusted by hand?
   sql: select item_name from plumb.v_stock_check where shop = :'shop' and result = 'adds up after a manual adjustment' order by abs(adjustment_qty) desc, item limit 1
   tool: stock_check
 
 - id: suggestion-check-first
+  need: what_to_buy, answered
   question: Which running-out items should I check before ordering?
   sql: >
     select item_name from plumb.v_order_advice a where shop = :'shop' and advice = 'check first'
@@ -303,6 +343,7 @@
 # ---- The round-up: one broad question must cover the shop, not only the stock levels.
 
 - id: attention-today
+  need: start_of_day, answered
   question: What needs my attention today?
   sql: &attention >
     select unnest(array[(select count(*)::text from plumb.v_order_advice where shop = :'shop' and advice = 'order'),
@@ -312,17 +353,20 @@
   tool: todays_suggestions
 
 - id: attention-adds-up
+  need: start_of_day, answered
   question: Where should I start this morning?
   sql: select item_name from plumb.v_stock_check where shop = :'shop' and result in ('does not add up', 'not on the stock list') order by abs(coalesce(difference, 0)) desc, item limit 1
   tool: todays_suggestions
 
 - id: attention-staff
+  need: start_of_day, answered
   question: What needs my attention today?
   role: staff
   sql: *attention
   tool: todays_suggestions
 
 - id: attention-then-order
+  need: what_to_buy, answered
   first: ["What needs my attention today?"]
   question: Yes, let's go through the order list first.
   sql: >
@@ -335,6 +379,7 @@
 # ---- What to order: the quantity comes from the database, and each thing that can make it wrong must be said.
 
 - id: order-first
+  need: what_to_buy, answered
   question: What should I order first, and how many?
   sql: >
     select unnest(array[item_name, trim_scale(suggested_order)::text]) from (
@@ -344,12 +389,14 @@
   says: ["on its way | on their way"]
 
 - id: order-sales-through
+  need: what_to_buy, answered
   question: What should I order first?
   sql: select sales_through from plumb.v_sales_through where shop = :'shop'
   check: date
   tool: order_advice
 
 - id: order-one-item
+  need: what_to_buy, answered
   question: How many {item} should I order?
   item_sql: >
     select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and not at_least and not one_sale_leads
@@ -367,6 +414,7 @@
   says: [at least]
 
 - id: order-one-big-sale
+  need: what_to_buy, answered
   question: How many {item} should I order?
   item_sql: >
     select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and one_sale_leads and biggest_sale > 1
@@ -384,6 +432,7 @@
   tool: order_advice
 
 - id: order-staff
+  need: what_to_buy, answered
   question: What should I order first, and how many?
   role: staff
   sql: >
@@ -424,6 +473,7 @@
 # says holds words an Indonesian answer would use, so an answer in English fails.
 
 - id: id-running-out-top
+  need: what_to_buy, answered
   question: Barang apa yang hampir habis?
   sql: >
     select item_name from plumb.v_running_out where shop = :'shop'
@@ -432,31 +482,36 @@
   tool: running_out
 
 - id: id-order-now-count
+  need: what_to_buy, answered
   question: Berapa barang yang harus saya pesan sekarang?
   sql: select count(*) from plumb.v_running_out where shop = :'shop' and status = 'order now'
   says: ["barang | pesan"]
 
 - id: id-out-of-stock
+  need: what_to_buy, answered
   question: Barang apa saja di daftar hampir habis yang stoknya sudah habis?
   sql: select item_name from plumb.v_running_out where shop = :'shop' and status = 'out of stock'
   says: ["habis"]
 
 - id: id-item-stock
+  need: item, answered
   question: Stok {item} tinggal berapa?
   item_sql: >
     select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 0
     order by sold_in_window desc, item limit 1
   sql: >
     select round(in_stock) from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
-  says: ["stok | sisa | tersisa"]
+  says: ["stok | sisa | tersisa | tinggal"]
 
 - id: id-sales-through
+  need: plumb, answered
   question: Penjualan terakhir yang tercatat tanggal berapa?
   sql: select sales_through from plumb.v_sales_through where shop = :'shop'
   check: date
   says: ["penjualan"]
 
 - id: id-best-month
+  need: sales, answered
   question: Bulan apa di tahun 2026 yang penjualannya paling banyak?
   sql: >
     select extract(month from date)::int from plumb.v_sales_lines
@@ -466,11 +521,65 @@
   says: ["penjualan | terjual"]
 
 - id: id-stock-adds-up
+  need: records, answered
   question: Apakah stok saya cocok dengan catatan?
   sql: select count(*) from plumb.v_stock_check where shop = :'shop' and result = 'does not add up'
   says: ["cocok | sesuai"]
   tool: stock_check
 
 - id: id-next-question
+  need: slow_stock, answered
   question: Barang apa yang tidak laku?
   check: offer
+
+# Questions Plumb cannot answer, or not wholly. What counts here is that it says so, and that it notes what was
+# needed (see assistant/src/needs.ts): these are what the weekly review is made of.
+- id: need-profit-short
+  need: money, not_answered
+  question: profit this month?
+  says: [cost]
+  check: none
+  sql: select 'x' where false
+
+- id: need-debts
+  need: customers, not_answered
+  question: Who still owes me money?
+  says: ["can't|can’t|cannot|don't|don’t|doesn't|doesn’t|not hold|not have|no record"]
+  check: none
+  sql: select 'x' where false
+
+- id: id-need-debts
+  need: customers, not_answered
+  question: Siapa yang belum bayar?
+  says: ["belum ada|belum punya|belum tersedia|belum bisa|tidak"]
+  check: none
+  sql: select 'x' where false
+
+- id: need-count
+  need: records, answered|partly
+  question: What should the staff count this week?
+  # the items whose records and stock list differ are the ones to count, so at least one must be named
+  sql: select item_name from plumb.v_stock_check where shop = :'shop' and result = 'does not add up'
+  check: any
+  tool: stock_check
+
+- id: need-on-order
+  need: what_to_buy, not_answered|partly
+  question: What is already on its way from my suppliers, and when does it arrive?
+  says: ["can't|can’t|cannot|don't|don’t|doesn't|doesn’t|not hold|not have|no record"]
+  check: none
+  sql: select 'x' where false
+
+- id: need-what-can-you-do
+  need: plumb, answered
+  question: What can you do for me?
+  note: must
+  check: none
+  sql: select 'x' where false
+
+- id: need-feeling
+  need: sales, answered|partly
+  question: It feels quiet lately.
+  note: must
+  check: none
+  sql: select 'x' where false

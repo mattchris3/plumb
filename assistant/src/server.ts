@@ -19,6 +19,7 @@ import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { aiError, aiFor } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
+import { ASKED_HOW } from "./needs.js";
 import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
@@ -163,13 +164,16 @@ async function sessionOne(id: string) {
  *  next answer's numbers are traced. Returns null when there is no such conversation for this person. */
 async function resume(id: string): Promise<Conversation | null> {
   const { rows } = await owner.query(
-    `select question, answer from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
+    `select id, question, answer from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
   if (!rows.length) return null;
   const talk = newConversation();
   for (const r of rows) {
     talk.messages.push({ role: "user", content: r.question }, { role: "assistant", content: r.answer });
     talk.seen.push(r.question, r.answer);
   }
+  // What each was about, so that asking again is still noticed. A database from before this was kept has no such table.
+  const noted = await owner.query("select * from plumb.needs where shop = $1 and answer_id = any($2)", [session.shop, rows.map((r) => r.id)]).then((x) => x.rows, () => []);
+  talk.needs = rows.flatMap((r) => noted.filter((n) => n.answer_id === r.id).map((n) => ({ question: r.question, need: { need: n.need, result: n.result, reason: n.reason, missing: n.missing, by: n.labelled_by } })));
   talk.turn = rows.length;
   return talk;
 }
@@ -500,7 +504,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const a = await answer(ai, session, talk, question, language);
     const token = randomUUID();
     remember(checks, token, "pending");
-    checkAndSave(ai, session, talk, a, language)
+    checkAndSave(ai, session, talk, a, language, ASKED_HOW.find((h) => h === input.how) ?? "typed")
       .then(async (checked) => {
         // File the saved answer under its conversation, so a kept session can show the questions together.
         if (checked.id) await owner.query("update plumb.answers set conversation = $1 where id = $2 and shop = $3", [id, checked.id, session.shop])
