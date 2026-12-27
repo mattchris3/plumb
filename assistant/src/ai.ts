@@ -64,7 +64,7 @@ export function aiError(ai: Ai | null, error: unknown): string {
   const who = ai?.provider ?? "AI";
   if (error instanceof Anthropic.AuthenticationError) return `The ${who} API key was not accepted. Check ${ai?.keyName ?? "the key"} in .env.local.`;
   if (error instanceof Anthropic.RateLimitError) return "Plumb is being asked too much at once. Wait a moment and try again.";
-  if (error instanceof Anthropic.APIError && error.status === 402) return `The ${who} account has run out of credit.`;
+  if (error instanceof Anthropic.APIError && (error.status === 402 || /credit balance/i.test(error.message))) return `The ${who} account has run out of credit.`;
   if (error instanceof Anthropic.APIError) return `The ${who} API returned an error (${error.status ?? "no connection"}). Try again.`;
   return (error as Error).message;
 }

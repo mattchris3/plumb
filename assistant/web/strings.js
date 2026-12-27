@@ -224,11 +224,17 @@ export const EN = {
       quantity: "Number of pieces", amount: "Money for the whole line", cost: "Purchase price, kept private", supplier: "Supplier", opening: "Opening stock", bought: "Came in", sold: "Sold", adjusted: "Corrections", closing: "Closing stock" },
     aside: { private: "About a person, so it is never read", note: "A note", counter: "Only counts the lines", tax: "Tax", discount: "Discount", due: "Due date", cost: "Purchase price, stays out of Plumb", price: "Price per piece, only used to check the total", amount: "Total of the line, stays out of Plumb", value: "Value of the stock, stays out of Plumb", supplier: "Supplier", supplier_code: "Supplier's code", barcode: "Barcode", category: "Category", stock_qty: "Stock" },
     refused: (what) => `This column cannot be "${what}". What is in it does not fit.`,
+    // Columns Plumb cannot place, and what the AI may say about them.
+    ai: { title: (n) => n === 1 ? "Plumb does not know what 1 column is" : `Plumb does not know what ${n} columns are`, how: "The AI can suggest an answer. You still decide.", ask: "Ask the AI", asking: "Asking the AI",
+      sees: "What the AI sees", seesWhy: "Only this: the names of the columns, and four lines with every letter and digit hidden.", said: (why) => `The AI suggests this. ${why}`.trim(),
+      refused: (what) => `The AI said "${what}", but that does not fit with the rest of the report.`, none: "The AI could not tell what the other columns are either." },
     more: (n) => n === 1 ? "One more question after this." : `${n} more questions after this.`,
     // Every question: what is asked, and why when it helps.
     ask: {
       guess: { date: (h) => [`Is "${h}" the day of the sale or purchase?`], document_no: (h) => [`Is "${h}" the invoice or receipt number?`], item_code: (h) => [`Is "${h}" the code of the item?`], item_name: (h) => [`Is "${h}" the name of the item?`],
-        kind: (h) => [`Does "${h}" say which items are services, such as delivery?`], opening: (h) => [`Is "${h}" the stock at the start?`], closing: (h) => [`Is "${h}" the stock at the end?`], bought: (h) => [`Does "${h}" show what came in?`], sold: (h) => [`Does "${h}" show what was sold?`], adjusted: (h) => [`Does "${h}" show corrections to the stock?`] },
+        kind: (h) => [`Does "${h}" say which items are services, such as delivery?`], category: (h) => [`Is "${h}" the category of the item?`], unit: (h) => [`Is "${h}" the unit, such as pcs or box?`], price: (h) => [`Is "${h}" the selling price?`], stock_qty: (h) => [`Is "${h}" the number of pieces in stock?`],
+        stock_day: (h) => [`Is "${h}" the day the stock figures are from?`], quantity: (h) => [`Is "${h}" the number of pieces?`], amount: (h) => [`Is "${h}" the money for the whole line?`], cost: (h) => [`Is "${h}" the purchase price?`], supplier: (h) => [`Is "${h}" the supplier?`],
+        opening: (h) => [`Is "${h}" the stock at the start?`], closing: (h) => [`Is "${h}" the stock at the end?`], bought: (h) => [`Does "${h}" show what came in?`], sold: (h) => [`Does "${h}" show what was sold?`], adjusted: (h) => [`Does "${h}" show corrections to the stock?`] },
       decimal: (v) => [`Is ${v.example} in this report one thousand five hundred?`], dates: () => ["Is 03/04/2026 in this report the 3rd of April?"],
       date: () => ["Which column says the day of each line?", "Without it Plumb cannot use this report."], quantity: () => ["Which column has the number of pieces?", "Without it Plumb cannot use this report."],
       opening: () => ["Which column has the stock at the start?", "Without it Plumb cannot use this report."], closing: () => ["Which column has the stock at the end?", "Without it Plumb cannot use this report."],

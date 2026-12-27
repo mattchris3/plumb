@@ -33,6 +33,10 @@ This is an early version. Everything below runs on made-up data that ships with 
   totals printed in the report. A person corrects or confirms it once, and the recipe is saved in `recipes/private/`,
   which is never committed. `python3 demo/make_new_shops.py --check` tests the drafts on three made-up shops with their
   own layouts, and `--confirm` tests that a person's corrections lead to the true figures.
+- When a column still has no place, a person can press "Ask the AI" on the confirm screen (`assistant/src/columns.ts`).
+  The AI gets the column names, a few counts and four rows with every letter and digit masked, and the page shows
+  exactly that before anything is sent. Its answer is dropped when the column cannot hold it, and is otherwise a question
+  to a person. `python3 evals/columns.py "toko contoh"` measures how many more columns it gets right than the code alone.
 - `picture_engine.py` matches product pictures to the item list, from any mix of picture files, a list, a
   spreadsheet with pictures pasted in, a zip and PDF catalogues. Names that are only part of a picture are
   read on your own computer; no page is sent anywhere. It reports what is missing, what it is not

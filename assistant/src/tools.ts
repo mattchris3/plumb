@@ -28,6 +28,7 @@ interface ToolDef {
 }
 
 const MAX_ROWS = 50;
+const WHOLE_GROUP = 12;   // a group this small is always given and named in full
 const noInput = { type: "object" as const, properties: {}, required: [], additionalProperties: false as const };
 
 async function rows(sql: string, params: unknown[]): Promise<unknown[]> {
@@ -120,13 +121,14 @@ export const TOOLS: ToolDef[] = [
       "status says what to do: 'out of stock' (nothing left), 'order now' (runs out before a reorder placed today could " +
       "arrive), 'order soon' (inside the warning line), 'check first' (no sale for a long time: find out why before " +
       "reordering). pieces_at_risk is what the shop would fail to sell while waiting for a reorder placed today. " +
-      "Pass status or category to narrow the items, and limit to keep the list short. Plumb sees goods received, " +
+      "Pass status or category to narrow the items. A narrowed group of 12 or fewer comes back whole, whatever the limit: " +
+      "name them all. Otherwise limit keeps the list short. Plumb sees goods received, " +
       "not orders placed.",
     roles: ["owner", "staff"],
     input_schema: {
       type: "object",
       properties: {
-        status: { type: ["string", "null"], description: "One of: out of stock, order now, order soon, check first. null for all" },
+        status: { type: ["string", "null"], enum: ["out of stock", "order now", "order soon", "check first", null], description: "One of: out of stock, order now, order soon, check first. null for all" },
         category: { type: ["string", "null"], description: "A category exactly as it appears in the counts, or null for all" },
         limit: { type: ["integer", "null"], description: "How many items to return, most sales at risk first. null for 5" },
       },
@@ -134,6 +136,7 @@ export const TOOLS: ToolDef[] = [
       additionalProperties: false,
     },
     run: (shop, input) => {
+      const narrowed = input.status != null || input.category != null;
       const limit = Math.min(Math.max(Number(input.limit ?? 5) || 5, 1), MAX_ROWS);
       return rows(
         `(select 'count' as kind, 'whole list' as counted_by, 'all items' as value, count(*)::int as items
@@ -146,17 +149,21 @@ export const TOOLS: ToolDef[] = [
          (select 'count', 'category', mode() within group (order by coalesce(category, 'no category')), count(*)::int
           from plumb.v_running_out where shop = $1 group by lower(btrim(coalesce(category, 'no category'))) order by 4 desc limit 20)`,
         [shop],
-      ).then(async (counts) => [
-        ...counts,
-        ...(await rows(
+      ).then(async (counts) => {
+        const items = await rows(
           `select 'item' as kind, item, item_name, category, unit, in_stock, status, selling_speed, days_of_stock_left,
                   pieces_at_risk, last_sale
            from plumb.v_running_out
            where shop = $1 and ($2::text is null or status = $2) and ($3::text is null or lower(btrim(coalesce(category, 'no category'))) = lower(btrim($3)))
-           order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit ${limit}`,
+           order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit ${Math.max(limit, WHOLE_GROUP + 1)}`,
           [shop, input.status ?? null, input.category ?? null],
-        )),
-      ]);
+        );
+        const whole = narrowed && items.length > 0 && items.length <= WHOLE_GROUP;
+        const nothing = narrowed && items.length === 0;      // said outright, so an empty group is not mistaken for missing data
+        if (nothing) return [...counts, { kind: "count", counted_by: "items that match this status and category", value: [input.status, input.category].filter(Boolean).join(", "), items: 0 }];
+        return [...counts, ...(whole ? [{ kind: "count", counted_by: "this group, given in full: name every item", value: input.status ?? input.category, items: items.length }] : []),
+          ...(whole ? items : items.slice(0, limit))];
+      });
     },
   },
   {
@@ -202,10 +209,16 @@ export const TOOLS: ToolDef[] = [
     description:
       "Items in stock with no sale inside the shop's look-back window. The first row (kind 'count') gives the totals " +
       "for the whole list: how many items, and how many of them have no sale anywhere in the data. The rest (kind " +
-      "'item') are at most 50 items, most stock first; last_sale is empty when the item never sold in the data.",
+      "'item') are at most 50 items, most stock first; last_sale is empty when the item never sold in the data. For only " +
+      "the ones that never sold, call this with never_sold true instead of picking them out of an earlier list, which may be cut short.",
     roles: ["owner", "staff"],
-    input_schema: noInput,
-    run: async (shop) => [
+    input_schema: {
+      type: "object",
+      properties: { never_sold: { type: ["boolean", "null"], description: "true for only the items with no sale anywhere in the data. null for all" } },
+      required: ["never_sold"],
+      additionalProperties: false,
+    },
+    run: async (shop, input) => [
       ...(await rows(
         `select 'count' as kind, count(*)::int as items, (count(*) filter (where last_sale is null))::int as never_sold
          from plumb.v_not_selling where shop = $1`,
@@ -213,7 +226,7 @@ export const TOOLS: ToolDef[] = [
       )),
       ...(await rows(
         `select 'item' as kind, item, item_name, category, unit, in_stock, last_sale, days_since_last_sale
-         from plumb.v_not_selling where shop = $1
+         from plumb.v_not_selling where shop = $1${input.never_sold === true ? " and last_sale is null" : ""}
          order by in_stock desc, days_since_last_sale desc nulls first, item limit ${MAX_ROWS}`,
         [shop],
       )),
@@ -492,9 +505,17 @@ export function inputProblem(schema: { properties?: unknown }, input: Input): st
   return missing ? `${missing[0]} is needed` : null;
 }
 
-export async function callTool(session: Session, name: string, input: Input): Promise<{ text: string; isError: boolean; refused?: boolean }> {
+/** Some models write the word "null" where they mean no filter. As a filter it matches nothing, so the answer would come out empty. */
+export function withoutNullWords(schema: { properties?: unknown }, input: Input): Input {
+  const known = (schema.properties ?? {}) as Record<string, { type?: string | string[] }>;
+  return Object.fromEntries(Object.entries(input ?? {}).map(([name, value]) =>
+    [name, typeof value === "string" && /^\s*(null|undefined)?\s*$/i.test(value) && [known[name]?.type ?? []].flat().includes("null") ? null : value]));
+}
+
+export async function callTool(session: Session, name: string, given: Input): Promise<{ text: string; isError: boolean; refused?: boolean }> {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return { text: `There is no tool called ${name}.`, isError: true };
+  const input = withoutNullWords(tool.input_schema, given);
 
   const allowed = tool.roles.includes(session.role);
   const log = (rowCount: number | null) =>

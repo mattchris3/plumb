@@ -204,6 +204,29 @@ def check(shop, d, hide=None, means=None):
     return say
 
 
+def check_ai():
+    """What an AI says about a column is a question to a person or nothing, and what it is shown holds nothing private."""
+    sys.path.insert(0, ROOT)
+    from layout_learner import Learner, Table
+    names = [f"Lampu Meja {c}" for c in "ABCDEFGHIJKLMNOPQRST"]
+    moves = lambda *more: [["Mutasi 01/11/2026 - 30/11/2026"], ["Lokasi", "Uraian", "Stok Awal", "Masuk", "Keluar", "Stok Akhir", *more]] + [[f"Rak {'ABCD'[n % 4]}", x, 20 + n, 5, n % 4, 25 + n - n % 4, *[7 + n] * len(more)] for n, x in enumerate(names)]
+    items = [["Kode Barang", "Nama Barang", "Harga Jual", "Kategori"]] + [[f"L{n:03}", x, 5000 + n, "Lampu"] for n, x in enumerate(names)]
+    def one(rows, ai=None, items=None):
+        tables = [Table("mutasi.csv", "", rows)] + ([Table("items.csv", "", items)] if items else [])
+        return next(r for r in Learner(tables, "x", {tables[0].key: {"ai": ai}} if ai is not None else {}).learn().summary()["reports"] if r["file"] == "mutasi.csv")
+    asks = lambda r, h: any(q["v"].get("header") == h for q in r["questions"])
+    means = lambda r, h: next(c["means"] for c in r["columns"] if c["column"] == h)
+    says = lambda h, m: {h: {"means": m, "why": "x"}}
+    packet = json.dumps(one(moves("Ibu Ani 0812-3456-7890", "Rek 5271234567", "Pak Budi"))["for_ai"] or {})
+    tests = {
+        "the item of a stock movement report is asked about": asks(one(moves(), says("Uraian", "item_name")), "Uraian") and asks(one(moves(), says("Lokasi", "item_name")), "Lokasi"),
+        "a shelf is not taken for the item when there is an item list": means(one(moves(), says("Lokasi", "item_name"), items), "Lokasi") is None,
+        "answers of the wrong shape are passed over": all(one(moves(), x)["file"] for x in ({"Uraian": None}, {"Uraian": {"means": ["a"]}}, ["a"], {"Nope": {"means": "price"}}, {})),
+        "the AI is shown no item, person, phone or account number": len(packet) > 100 and not any(x in packet for x in ("Lampu", "Rak A", "Ani", "Budi", "0812", "5271")),
+    }
+    return [("  ok    " if good else "  WRONG ") + what for what, good in tests.items()]
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2 and sys.argv[1:2] != ["--confirm"]: sys.exit(__doc__)
     d = data()
@@ -214,7 +237,8 @@ if __name__ == "__main__":
         plain = dict(zip(SHOPS, pool.map(lambda shop: check(shop, d), SHOPS)))
         truths = {shop: lines.pop() for shop, lines in plain.items()}
         if sys.argv[1] == "--check":
-            for shop in SHOPS: print(shop, *plain[shop], sep="\n")
+            plain["what the AI may do"] = check_ai()
+            for shop, lines in plain.items(): print(shop, *lines, sep="\n")
             sys.exit(any("WRONG" in line or "STOPPED" in line for lines in plain.values() for line in lines))
         # every column that Plumb uses once, and every pair that stands in one report
         tries = []

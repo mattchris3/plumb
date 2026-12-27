@@ -6,8 +6,10 @@
 
 For every table in the folder: where the column names are, how the rows are built, and what each column means. A
 column is judged by its name (Indonesian or English) and by what is in it, and both have to agree before it counts
-as sure. Nothing is guessed silently: a column nobody is sure of is listed with a question. No AI is used, nothing
-leaves this computer, and the source files are not changed.
+as sure. Nothing is guessed silently: a column nobody is sure of is listed with a question. This program uses no AI,
+sends nothing anywhere, and does not change the source files. For a column it cannot place, it prepares what an AI may
+see (for_ai in draft.json): the column names and a few rows with every letter and digit masked. Asking the AI is up to
+the person (assistant/src/columns.ts), and what it says comes back in answers.json as a suggestion that still has to be confirmed.
 
 Writes to the output folder:
   draft.yaml   a recipe for folder_sorter.py and plumb_engine.py, not approved by anyone yet
@@ -47,7 +49,7 @@ MEANINGS = [
     ("barcode", r"\b(barcode|ean|gtin|upc)\b", "code"),
     ("cost", r"(?=.*\b(harga|hrg|price|biaya)\b).*\b(beli|modal|pokok|buy|buying|purchase)\b|\b(hpp|cost|modal)\b", "number"),
     ("price", r"\b(harga|hrg|price|tarif)\b|^@", "number"),
-    ("stock_qty", r"\b(stok|stock|on hand|tersedia|available|sisa|persediaan)\b|\b(kts|kuantitas|qty|quantity)\b.*\b(gudang|gdng|warehouse|semua|all)\b", "number"),
+    ("stock_qty", r"\b(stok|stock|on hand|tersedia|available|sisa|persediaan)\b|\b(kts|kuantitas|qty|quantity)\b.*\b(gudang|gdng|warehouse|semua|all)\b|\binventory (quantity|qty)\b", "number"),
     ("quantity", r"\b(kuantitas|kts|qty|quantity|jml|banyaknya|banyak|units?( sold)?)\b", "number"),
     ("amount", r"\b(total|amount|sub ?total|nilai|penjualan|pembelian|sales|purchases?|netto?|bruto)\b", "number"),
     ("quantity", r"\bjumlah\b", "number"),
@@ -72,6 +74,22 @@ GOODS = r"(?i)^(persediaan|inv|inventory|stock|barang|goods|product|produk)"
 # What a person can say a column is, and what has to be in it for that.
 MOVED = {"opening": "opening", "closing": "closing", "bought": "bought", "sold": "sold", "adjusted": "other"}
 MUST_HOLD = {**dict.fromkeys(("price", "cost", "stock_qty", "quantity", "amount", *MOVED), "number"), "date": "date", "stock_day": "date"}
+
+# What each kind of report is read for.
+FITS = {
+    "items": ["item_code", "item_name", "kind", "category", "unit", "price", "stock_qty", "stock_day"], "stock": ["item_code", "item_name", "unit", "stock_qty", "stock_day"],
+    "sales": ["date", "document_no", "item_code", "item_name", "quantity", "unit", "price", "amount"], "purchases": ["date", "document_no", "item_code", "item_name", "quantity", "unit", "cost", "amount", "supplier"],
+    "stock_rollforward": ["item_code", "item_name", "opening", "bought", "sold", "adjusted", "closing"],
+}
+# What a report is poorer without, so an AI is worth asking when it is missing.
+NEEDS = {"items": ["price", "category"], "stock": [], "sales": ["document_no", "amount"], "purchases": ["document_no", "supplier"], "stock_rollforward": ["bought", "sold"]}
+QUESTION = {
+    "date": "Is '{}' the day of the sale or purchase?", "document_no": "Is '{}' the invoice or receipt number?", "item_code": "Is '{}' the code of the item?", "item_name": "Is '{}' the name of the item?",
+    "kind": "Does '{}' say which items are services, such as delivery?", "category": "Is '{}' the category of the item?", "unit": "Is '{}' the unit, such as pcs or box?", "price": "Is '{}' the selling price?",
+    "stock_qty": "Is '{}' the number of pieces in stock?", "stock_day": "Is '{}' the day the stock figures are from?", "quantity": "Is '{}' the number of pieces?", "amount": "Is '{}' the money for the whole line?",
+    "cost": "Is '{}' the purchase price?", "supplier": "Is '{}' the supplier?",
+}
+AI_SAYS = "The AI suggests this."
 
 DAY = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[ /.-]([A-Za-z]{3,9}|\d{1,2})[ /.-]\d{4}")
 FIGURE = re.compile(r"\(?-?\s*(rp\.?|idr)?\s*-?\d[\d.,]*\)?", re.I)
@@ -213,6 +231,7 @@ def read_columns(table, items):
             if not re.search(words, name): continue
             if need != "any" and need not in kinds and "empty" not in kinds: continue
             if "empty" in kinds and need != "any": note["why"] = "It is empty."; break
+            if meaning in found and meaning in ("private", "note"): note.update(means=meaning, sure=True, why="Its name says so."); break       # there can be several: a name and a phone number
             if meaning in found:                                   # two columns with the same meaning: the fuller name match stays, the other is asked about
                 note.update(why=f"It looks like the same thing as {found[meaning]}.", also=meaning); break
             found[meaning] = header
@@ -232,6 +251,7 @@ def read_columns(table, items):
                 notes[header].update(means=meaning, sure=True, why=f"{hits:.0%} of it is in the item list.")
     figures(table, found, notes)
     by_content(table, found, notes, items)
+    by_ai(table, found, notes, items)
     # a guess stays a guess, also when the item list that was made from it seems to confirm it
     for h, (meaning, why, question) in table.guessed.items():
         if h not in table.answers.get("columns", {}) and found.get(meaning) == h: notes[h].update(means=meaning, sure=False, why=why, ask=question)
@@ -239,6 +259,114 @@ def read_columns(table, items):
     for n in notes.values():
         if n["means"] in ("private", "note") or not n["means"] and "date" in found and n["words"]: n["examples"] = []         # people's names are not shown, not even to ask about them
     return found, notes
+
+
+def can_hold(meaning, values):
+    """Could a column with these values be this at all?"""
+    if not values: return False
+    share, kinds = lambda test: sum(map(test, values)) / len(values), looks_like(values)
+    need = MUST_HOLD.get(meaning)
+    if need: return share({"number": is_figure, "date": is_day}[need]) >= 0.8
+    if meaning in ("document_no", "item_code"): return "date" not in kinds and ("code" in kinds or share(is_figure) > 0.8)
+    return share(is_words) >= 0.5
+
+
+def by_ai(table, found, notes, items):
+    """What the AI thinks a column is, where Plumb itself could not tell. It is taken only when the column can hold it and
+    the figures agree, and it is always asked about."""
+    taken = []
+    moving = {"opening", "closing"} & {k for k, words in MOVES for h in notes if re.search(words, h.lower())}
+    for h, hint in table.answers.get("ai", {}).items():
+        meaning, note = hint["means"], notes.get(h)
+        if meaning not in QUESTION or not note or note["means"] or h in table.answers.get("columns", {}): continue
+        values = table.values(table.columns[h])
+        fits = can_hold(meaning, values)
+        # in sales, purchases and stock movements the item has to be one from the item list
+        known = items["codes"] | items["names"]
+        if fits and meaning in ("item_code", "item_name") and known and ({"date", "document_no"} & set(found) or moving): fits = sum(name_key(v) in known for v in values) > 0.3 * len(values)
+        if meaning in found or not fits: note["ai_refused"] = meaning; continue
+        found[meaning] = h; taken.append(h)
+        table.guessed[h] = meaning, AI_SAYS, QUESTION[meaning].format(h)
+    price = found.get("price") or found.get("cost")
+    three = [found.get("quantity"), price, found.get("amount")]
+    sign = decimal_sign([v for h in three if h for v in table.values(table.columns[h])])[0]
+    def middle(h):
+        got = []
+        for v in table.values(table.columns[h]):
+            try: got.append(abs(parse_number(v, sign)))
+            except ValueError: pass
+        return sorted(got)[len(got) // 2] if got else 0
+    # quantity x price fits just as well the other way round, but nobody sells more pieces than one piece costs in Rupiah
+    if all(three[:2]) and set(three) & set(taken) and (middle(three[0]) > middle(three[1]) or three[2] and not line_total(table, *three, sign)):
+        for h in set(three) & set(taken): meaning = table.guessed.pop(h)[0]; found.pop(meaning); notes[h]["ai_refused"] = meaning; taken.remove(h)
+    for h in taken: notes[h].pop("also", None); notes[h]["by_ai"] = table.answers["ai"][h]["why"]
+
+
+masked = lambda v: "9999-99-99" if isinstance(v, (dt.date, dt.datetime)) else "".join("9" if c.isdigit() else "A" if c.isupper() else "a" if c.isalpha() else c for c in re.sub(r"\.0$", "", str(v)).strip())[:60]
+
+
+def facts(table, header, items):
+    """What can be said about a column without showing what is in it."""
+    values = table.values(table.columns[header]); texts = [str(v).strip() for v in values]; n = len(values)
+    if not n: return ["empty"]
+    kinds, lines = looks_like(values), len(table.lines())
+    pct = lambda x: f"{round(100 * x)}%"
+    out = ["dates" if "date" in kinds else "figures" if sum(map(is_figure, values)) > 0.95 * n else "codes" if "code" in kinds and sum(any(c.isdigit() for c in t) for t in texts) > 0.9 * n else "words" if "words" in kinds else "mixed"]
+    if n < lines: out.append(f"filled in on {pct(n / max(lines, 1))} of the lines")
+    out.append(f"{len(set(texts))} different values on {n} lines")
+    after = sum(a == b for a, b in zip(texts, texts[1:])) / max(n - 1, 1)
+    if 0.05 < after < 1: out.append(f"the same as the line above on {pct(after)}")
+    if out[0] == "figures":
+        sign, got = decimal_sign(values)[0], []
+        for v in values:
+            try: got.append(parse_number(v, sign))
+            except ValueError: pass
+        if got:
+            size = sorted(len(str(int(abs(x)))) for x in got if x is not None)
+            out.append(f"usually {size[len(size) // 2]} digits before the decimals")
+            if any(x % 1 for x in got): out.append("some have decimals")
+            if any(x < 0 for x in got): out.append(f"{pct(sum(x < 0 for x in got) / len(got))} are below zero")
+            if any(x == 0 for x in got): out.append(f"{pct(sum(x == 0 for x in got) / len(got))} are zero")
+    elif "date" not in kinds:
+        out.append(f"about {round(sum(len(t.split()) for t in texts) / n)} words each")
+        firm = sum(bool(re.search(r"(?i)\b(pt|cv|ud|toko|tb|ltd|inc)\b", t)) for t in texts) / n
+        if firm > 0.3: out.append(f"{pct(firm)} have a word for a company in them")
+        prefix = Counter(m[0].upper() for t in texts if (m := re.match(r"[A-Za-z]{1,4}(?=\W?\d)", t)))
+        if prefix and prefix.most_common(1)[0][1] > 0.5 * n: out.append("they start with the same letters")
+    known = sum(name_key(v) in items["codes"] | items["names"] for v in values) / n
+    if known > 0.1 and "date" not in kinds: out.append(f"{pct(known)} are in the item list")
+    return out
+
+
+quoted = lambda header: json.dumps(header, ensure_ascii=False)       # a name with a line break in it stays on one line
+# A column name that holds a phone or account number, a price or a person. An AI is not shown it at all.
+TELLS = re.compile(r"(?i)(\d\D{0,2}){5}|\b(pak|bapak|bpk|bu|ibu|sdr|sdri|mr|mrs|ms|tn|ny)\b\.? *\w|@")
+
+
+def relations(table, headers):
+    """Sums that hold between columns of figures. They say a lot about what the columns are."""
+    out, rows = [], []
+    sign = decimal_sign([v for h in headers for v in table.values(table.columns[h])])[0]
+    if len(headers) < 3 or len(headers) > 7: return out
+    for i, a in enumerate(headers):
+        for b in headers[i + 1:]:
+            for c in headers:
+                if c not in (a, b) and line_total(table, a, b, c, sign): out.append(f"{quoted(a)} x {quoted(b)} gives {quoted(c)}")
+    if out: return out[:4]
+    for r in table.lines()[:200]:
+        try: rows.append({h: parse_number(r[table.columns[h]] or 0, sign) for h in headers})
+        except (ValueError, IndexError, TypeError): pass
+    moving = [h for h in headers if sum(bool(r[h]) for r in rows) > 0.2 * len(rows)]
+    if len(rows) < 5: return out
+    for start in moving:
+        for plus in moving:
+            for minus in moving:
+                for end in moving:
+                    if len({start, plus, minus, end}) < 4: continue
+                    for extra in [None, *[h for h in headers if h not in (start, plus, minus, end)]]:
+                        good = sum(abs(r[start] + abs(r[plus]) - abs(r[minus]) + (r[extra] if extra else 0) - r[end]) < 0.001 for r in rows) / len(rows)
+                        if good > 0.95: out.append(f"{quoted(start)} + {quoted(plus)} - {quoted(minus)}" + (f" + {quoted(extra)}" if extra else "") + f" gives {quoted(end)}")
+    return out[:4]
 
 
 def by_hand(table, found, notes):
@@ -264,18 +392,22 @@ def ask(rep, id, about, question, *options, column=None, **v):
 said = lambda id, value: {"said": {id: value}}
 
 
+def line_total(table, q, p, a, sign):
+    """Does quantity times price give the money for the line? A discount may take something off."""
+    def num(r, h):
+        try: return parse_number(r[table.columns[h]], sign)
+        except (ValueError, IndexError, TypeError): return None
+    rows = [(num(r, q), num(r, p), num(r, a)) for r in table.lines()[:400]]
+    rows = [x for x in rows if None not in x and x[2]]
+    return len(rows) >= 5 and sum(abs(abs(x[0] * x[1]) - abs(x[2])) <= abs(x[0] * x[1]) * 0.35 + 1 and abs(x[2]) <= abs(x[0] * x[1]) + 1 for x in rows) / len(rows) > 0.9 \
+        and sum(abs(abs(x[0] * x[1]) - abs(x[2])) < 1 for x in rows) / len(rows) > 0.4 and any(x[0] not in (1, -1) for x in rows)
+
+
 def figures(table, found, notes):
     """Quantity times price gives the line total. When that holds on the lines, it says which column is which."""
     numbers = {h: c for h, c in table.columns.items() if "number" in looks_like(table.values(c)) and notes[h]["means"] in ("quantity", "price", "cost", "amount", None)}
     sign = decimal_sign([v for c in numbers.values() for v in table.values(c)])[0]
-    def num(r, h):
-        try: return parse_number(r[table.columns[h]], sign)
-        except (ValueError, IndexError, TypeError): return None
-    def holds(q, p, a):
-        rows = [(num(r, q), num(r, p), num(r, a)) for r in table.lines()[:400]]
-        rows = [x for x in rows if None not in x and x[2]]
-        return len(rows) >= 5 and sum(abs(abs(x[0] * x[1]) - abs(x[2])) <= abs(x[0] * x[1]) * 0.35 + 1 and abs(x[2]) <= abs(x[0] * x[1]) + 1 for x in rows) / len(rows) > 0.9 \
-            and sum(abs(abs(x[0] * x[1]) - abs(x[2])) < 1 for x in rows) / len(rows) > 0.4 and any(x[0] not in (1, -1) for x in rows)
+    holds = lambda q, p, a: line_total(table, q, p, a, sign)
     price = found.get("price") or found.get("cost")
     if not price or len(numbers) < 3: return
     fits = [(q, a) for q in numbers for a in numbers if len({q, a, price}) == 3 and holds(q, price, a)]
@@ -395,7 +527,11 @@ class Learner:
         """base: the recipe this shop confirmed before. known: the items Plumb already has."""
         self.shop, self.base, self.reports = shop, base, []
         self.tables, self.unread = [t for t in tables if t.at is not None and t.body], [t for t in tables if t.at is None or not t.body]
-        for t in self.tables: t.answers = (answers or {}).get(t.key, {})
+        for t in self.tables:
+            t.answers = dict((answers or {}).get(t.key) or {})
+            if "ai" in t.answers:                                  # only answers of the right shape are looked at
+                ai = t.answers["ai"] if isinstance(t.answers["ai"], dict) else {}
+                t.answers["ai"] = {h: {"means": x["means"], "why": str(x.get("why") or "")} for h, x in ai.items() if isinstance(x, dict) and isinstance(x.get("means"), str)}
         self.items = {"codes": {name_key(i["item_code"]) for i in known}, "names": {name_key(i["item_name"]) for i in known}}
 
     def learn(self):
@@ -422,7 +558,7 @@ class Learner:
     def moves(self, t):
         """The columns of a stock movement report, or None. It must have an opening and a closing figure."""
         out, named = defaultdict(list), read_columns(t, self.items)[1]
-        told = t.answers.get("columns", {})
+        told, hinted = t.answers.get("columns", {}), {}
         for h, c in t.columns.items():
             if h in told and "refused" not in named[h]:
                 if told[h] in MOVED: out[MOVED[told[h]]].append(h)
@@ -430,11 +566,13 @@ class Learner:
             if named[h]["means"] in ("item_code", "item_name", "counter", "barcode") or "number" not in looks_like(t.values(c)): continue
             group, _, sub = h.partition(" > ")
             kind = next((k for k, w in MOVES if re.search(w, plain(group))), "other")
+            hint = t.answers.get("ai", {}).get(h, {}).get("means")
+            if hint in MOVED and kind == "other" and not re.search(ADJUST, plain(h)): out[MOVED[hint]].append(h); hinted[h] = MOVED[hint]; continue
             out[kind + ("_value" if re.search(VALUE, plain(sub or group)) else "")].append(h)
         if not (out["opening"] or out["closing"]) or not (out["bought"] or out["sold"] or out["opening"] and out["closing"]): return None
         # A column whose name says nothing is tried as whichever part is missing. The stock has to add up with it.
         sign = decimal_sign([v for h, c in t.columns.items() for v in t.values(c) if is_figure(v)])[0]
-        self.guessed = {}
+        self.guessed, self.hinted = {**hinted}, hinted
         for h in [h for h in out["other"] if h not in told and not re.search(ADJUST, plain(h))]:
             for kind in [k for k in ("opening", "closing", "bought", "sold") if not out[k]]:
                 tried = {**{k: list(v) for k, v in out.items()}, kind: [h], "other": [x for x in out["other"] if x != h]}
@@ -475,10 +613,12 @@ class Learner:
                 else: self.stop(rep, "It has no column with dates in it.", "date", "Which column says the day of each line?", "date")
             elif "item_name" in found or "item_code" in found: self.item_list(t, rep)
             else: rep["use"] = "It names no items, so Plumb cannot use it."
-            for h, n in notes.items():
-                if n.get("ask") and n["means"] in ("item_code", "item_name", "kind", "date", "document_no"):
-                    ask(rep, f"guess:{h}", n["means"], n["ask"], ("yes", {"columns": {h: n["means"]}}), ("no", {"columns": {h: ""}}), header=h, means=n["means"])
-                    rep["ask"].insert(0, rep["ask"].pop())
+        for h, n in notes.items():
+            use = {m for p in rep["sections"] for m in FITS[p]} - ({"price"} if "sales" in rep["sections"] else {"amount"} if "purchases" in rep["sections"] else set())
+            if moves: use = {"item_code", "item_name"}             # movement() asks about the others itself
+            if n.get("ask") and n["means"] in (use or QUESTION):
+                ask(rep, f"guess:{h}", n["means"], n["ask"], ("yes", {"columns": {h: n["means"]}}), ("no", {"columns": {h: ""}}), header=h, means=n["means"])
+                rep["ask"].insert(0, rep["ask"].pop())
         private = [h for h, n in notes.items() if n["means"] in ("private", "note")]
         if private: spec["drop"] = private
         for q in rep["ask"]:                                       # a question about a column offers every column that has no meaning yet and could be it
@@ -508,6 +648,7 @@ class Learner:
 
     def movement(self, t, rep, moves):
         spec, ing, found = rep["spec"], rep["spec"]["ingredients"], rep["found"]
+        rep["moving"] = {k: v[0] for k, v in moves.items() if v and k in ("opening", "closing", "bought", "sold")}
         item = found.get("item_code") or found.get("item_name")
         if not item or not rep["covers"]:
             rep["use"] = "It shows stock movements, but not " + ("for which item." if not item else "for which days."); return
@@ -530,6 +671,7 @@ class Learner:
         for h, kind in self.guessed.items():
             as_ = {"other": "adjusted"}.get(kind, kind)
             rep["notes"][h].update(sure=False, why="The stock adds up with it.")
+            if h in self.hinted: rep["notes"][h].update(why=AI_SAYS, by_ai=t.answers["ai"][h]["why"])
             ask(rep, f"guess:{h}", as_, f"Does '{h}' show " + {"other": "corrections to the stock", "bought": "what came in", "sold": "what was sold"}.get(kind, f"the {kind} stock") + "?",
                 ("yes", {"columns": {h: as_}}), ("no", {"columns": {h: ""}}), header=h, means=as_)
         # opening + bought - sold + adjusted = closing, or the columns were read wrong
@@ -766,7 +908,7 @@ class Learner:
             files.append({"match": f"layout{n}_{word}_*.xlsx", **r["spec"]})
             skip += skip_rows(r["table"])
             if r["covers"]: covers.append(r["cover_text"])
-        answers = {t.key: t.answers for t in self.tables if t.answers}
+        answers = {t.key: a for t in self.tables if (a := {k: v for k, v in t.answers.items() if k != "ai"})}
         if self.base:
             label = json.loads(json.dumps(self.base["file_label"]))
             if covers: label["covers"]["find_text"] = "|".join(dict.fromkeys([x for x in [label["covers"]["find_text"]] if x != r"(?!)"] + covers))
@@ -779,14 +921,41 @@ class Learner:
                            "covers": {"find_text": "|".join(dict.fromkeys(covers)) or r"(?!)"}},
             "skip_rows": list(dict.fromkeys(skip)), "pick_run": "same_day_as_items", "manual_names": {}, "files": files, "answers": answers}
 
+    def for_ai(self, r):
+        """What an AI may see of a report with columns nobody can place: names, facts and masked rows. None when nothing is missing,
+        when it was asked before, or when the report is not used anyway."""
+        t, said_ = r["table"], r["table"].answers
+        notes = {h: n for h, n in r["notes"].items() if not TELLS.search(h)}
+        if r.get("same_as") or r.get("second_for") or said_.get("leave") or "ai" in said_: return None
+        if self.base and not r["sections"] and r["use"].startswith("Plumb already knows"): return None
+        if not r["sections"] and not r.get("blocked") and len(t.lines()) < 10: return None
+        have = {n["means"] for n in notes.values() if n["means"]} | set(r.get("moving", {}))
+        has_item, parts = bool(have & {"item_code", "item_name"}) or r["spec"]["layout"] == "grouped_by_item", r["sections"] or (["stock_rollforward"] if "moving" in r else [])
+        may = [m for m in dict.fromkeys(m for p in parts or FITS for m in FITS[p]) if m not in have and m not in r.get("doc", {})]
+        short = [m for p in parts for m in NEEDS[p] if m in may] if r["sections"] else may
+        if "category" in short and r.get("category_rows"): short.remove("category")
+        if "stock_qty" in have and "stock" not in r["sections"] and "stock_day" in may: short.append("stock_day")
+        if r["sections"] == ["items"] and "stock_qty" in may and not any("stock" in x["sections"] for x in self.used): short.append("stock_qty")   # this could be the shop's only stock count
+        if has_item and r["sections"]: short = [m for m in short if m not in ("item_code", "item_name")]
+        none = {k for k, v in said_.get("said", {}).items() if v == "none"}
+        open_ = [h for h, n in notes.items() if not n["means"] and n["filled"] and h not in said_.get("columns", {}) and any(can_hold(m, t.values(t.columns[h])) for m in short if m not in none)]
+        if not open_: return None
+        lines = t.lines(); step = max(1, len(lines) // 4)
+        cell = lambda row, h: None if t.columns[h] >= len(row) or row[t.columns[h]] is None else "(hidden)" if notes[h]["means"] in ("private", "note") else masked(row[t.columns[h]])
+        numbers = [h for h, n in notes.items() if n["means"] not in ("item_code", "document_no", "counter", "barcode", "private", "note") and "number" in looks_like(t.values(t.columns[h]))]
+        return {"report": " and ".join(parts) or "not known", "lines": len(lines), "unknown": open_, "may_be": may,
+                "columns": [{"name": h, "is": n["means"] or "", "facts": [] if n["means"] in ("private", "note") else facts(t, h, self.items)} for h, n in notes.items()],
+                "sums": relations(t, numbers), "rows": [{h: cell(row, h) for h in notes} for row in lines[::step][:4]]}
+
     def summary(self):
         out = []
         for r in self.reports:
             t = r["table"]
+            for_ai = self.for_ai(r)
             use = r["use"] or (f"The same layout as {r['same_as']['table'].where}." if r.get("same_as") else f"Plumb already takes this from {r['second_for']['table'].where}." if r.get("second_for") else "")
             out.append(dict(key=t.key, answers=t.answers, spec=r.get("spec_name", ""), adds_up=r.get("adds_up"), documents=r.get("documents"), same_as=r["same_as"]["table"].where if r.get("same_as") else "", side=r["sections"][0] if r["sections"] and r["sections"][0] in ("sales", "purchases") else "",
                             file=t.where, title=t.title, parts=r["sections"] if not use or r.get("same_as") else [], adds=r.get("adds", []), layout=r["spec"]["layout"], not_used=use, rows=len(t.body),
-                            columns=list(r["notes"].values()), category_rows=r.get("category_rows", [])[:5], returns=r.get("returns", ""),
+                            for_ai=for_ai, columns=list(r["notes"].values()), category_rows=r.get("category_rows", [])[:5], returns=r.get("returns", ""),
                             questions=r["ask"] if (not use or r.get("blocked")) and not r.get("same_as") and not r.get("second_for") else []))
         for t in self.unread: out.append(dict(file=t.where, title=t.title, parts=[], not_used="Plumb found no table with column names in it.", rows=0, columns=[], questions=[]))
         return {"shop": self.shop, "reports": out, "parts": sorted({p for r in self.used for p in r["sections"]})}

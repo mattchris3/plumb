@@ -10,6 +10,7 @@ import { pool } from "./db.js";
 import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
 import type { Ai } from "./ai.js";
+import { inOtherLanguage, languageOf, type Language } from "./language.js";
 
 const EFFORT = (process.env.PLUMB_EFFORT ?? "low") as "low" | "medium" | "high";
 const MAX_TURNS = 8;
@@ -21,7 +22,8 @@ Answer first:
 - Open with one sentence that carries the counts. Then at most 5 items, the ones that matter most, one line each. Say how many more there are. Aim for under 120 words.
 - Do no arithmetic of your own on counts. Never subtract to say how many are left: after a short list say "the rest" or "there are more", and let the total you already gave stand. In the closing question, use group counts exactly as the tool gave them.
 - End with one short question that offers the next step, built only from what the tools returned: a status group, a category that appears in the counts, or an item. For example "Want the 6 that are already out, or only the wall panels?" Never invent an option.
-- When the owner picks one, call the tool again narrowed to that choice instead of repeating the earlier list. If the group they picked has 12 items or fewer, list all of it, one short line each, so they do not have to ask twice.
+- When the owner picks one, call the tool again narrowed to that choice instead of repeating the earlier list.
+- A question about one group, such as what is out of stock or one category: if the group has 12 items or fewer, name every one of them, one short line each. The limit of 5 does not apply then, so they do not have to ask twice.
 
 Ask before answering only when you cannot answer well without it:
 - no tool fits the question, or it could mean two things that lead to different actions;
@@ -65,9 +67,12 @@ Answers in Indonesian (Bahasa Indonesia):
 - The fixed phrases above have these Indonesian forms: "I would order" is "Saya sarankan pesan", "at least" is "minimal", "including PPN" is "termasuk PPN", "excluding PPN" is "belum termasuk PPN", "below" is "di bawah".
 - The >> lines keep the tool's English name before the |. Only the question after it is in Indonesian.`;
 
-export type Language = "en" | "id";
-/** The language the person's screen is in decides only when nothing they wrote does. */
-const systemFor = (language: Language) => `${SYSTEM}\n\nThe owner's screen is in ${language === "id" ? "Indonesian" : "English"}: use that when neither the question nor the conversation shows a language.`;
+export type { Language };
+const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" };
+/** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
+const answerIn = (question: string, earlier: string[], screen: Language): Language =>
+  [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
+const systemFor = (language: Language) => `${SYSTEM}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
 const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
   name: t.name,
@@ -153,6 +158,8 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.length = start;               // forget the question, so the conversation can go on
   };
 
+  const say = answerIn(question, talk.asked ?? [], language);
+  let slip = -1;      // where in the conversation an answer in the wrong language stands
   talk.turn += 1;
   (talk.asked ??= []).push(question);
   seen.push(question);
@@ -161,7 +168,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     const response = await ai.client.messages.create({
       model: ai.model,
       max_tokens: 16000,
-      system: systemFor(language),
+      system: systemFor(say),
       tools: toolsFor(ai),
       messages,
       output_config: { effort: EFFORT },
@@ -185,7 +192,15 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "assistant", content: response.content });
     const asked = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
     if (response.stop_reason !== "tool_use" || asked.length === 0) {
-      const split = splitNext(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      const text = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n");
+      // Told the language, a model can still slip into another one. Then it is asked once to say the same again.
+      if (slip < 0 && turn < MAX_TURNS - 1 && inOtherLanguage(splitNext(text).text, say)) {
+        slip = messages.length - 1;
+        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep every figure and item name exactly as it is, and add nothing.` });
+        continue;
+      }
+      if (slip >= 0) messages.splice(slip, 2);     // keep only the answer the owner sees, not the slip and the request
+      const split = splitNext(text);
       out.text = split.text;
       Object.assign(out, checkNext(split.offered, session, talk));
       break;
