@@ -55,7 +55,7 @@ def main():
         if kind == "service":
             for _ in range(20):
                 day = START + dt.timedelta(days=rnd.randrange(days + 1))
-                sales.append([day.isoformat(), doc("SI", day), code, "sale", 1, price, "unknown", "store", "made_up", 0])
+                sales.append([day.isoformat(), doc("SI", day), code, "sale", 1, price, "yes", "store", "made_up", 0])
             continue
         weekly = rnd.choice([0.5, 1, 2, 4, 8, 15, 30])
         opening = rnd.randrange(0, 60)
@@ -65,11 +65,11 @@ def main():
         for _ in range(n_lines):
             day = START + dt.timedelta(days=rnd.randrange(last + 1))
             qty = rnd.randrange(1, 5)
-            sales.append([day.isoformat(), doc("SI", day), code, "sale", qty, qty * price, "unknown", "store", "made_up", 0])
+            sales.append([day.isoformat(), doc("SI", day), code, "sale", qty, qty * price, "yes", "store", "made_up", 0])
             sold += qty
         if rnd.random() < 0.15 and sold > 2:
             day = START + dt.timedelta(days=rnd.randrange(last + 1))
-            sales.append([day.isoformat(), doc("SR", day), code, "return", 1, price, "unknown", "store", "made_up", 0])
+            sales.append([day.isoformat(), doc("SR", day), code, "return", 1, price, "yes", "store", "made_up", 0])
             sold -= 1
         adj = -written_off.get(code, 0)
         need = max(0, sold - adj - opening) + rnd.randrange(5, 80)

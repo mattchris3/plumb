@@ -2,7 +2,7 @@
 
     python3 db/make_reader.py
 
-The login is called plumb_reader. It can read the views and add entries to the audit log.
+The login is called plumb_reader. It can read the views, add entries to the audit log, and record answers and verdicts on them.
 It cannot read or change any table. A new random password is made each time this runs, and
 READER_DATABASE_URL in .env.local is updated to match.
 """
@@ -34,6 +34,8 @@ do $$ declare v text; begin
   end loop;
 end $$;
 grant execute on function plumb.log_call(text, text, text, text, jsonb, boolean, integer) to plumb_reader;
+grant execute on function plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text, jsonb) to plumb_reader;
+grant execute on function plumb.judge_answer(bigint, text, text, text, text, text) to plumb_reader;
 """
     if subprocess.run(["psql", url, "-q"], input=sql, text=True).returncode != 0:
         sys.exit("the login was not created")

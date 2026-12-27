@@ -14,6 +14,11 @@ create table if not exists plumb.shops (
 -- Shops created before these settings existed.
 alter table plumb.shops add column if not exists delivery_days    integer not null default 14;
 alter table plumb.shops add column if not exists check_first_days integer not null default 45;
+-- How long an order should last once it has arrived. With the delivery time, it sets the suggested order quantity.
+alter table plumb.shops add column if not exists order_covers_days integer not null default 30;
+-- Whether the selling prices in the shop's item list include PPN. The owner says; until then, unknown.
+alter table plumb.shops add column if not exists prices_include_ppn text not null default 'unknown'
+  check (prices_include_ppn in ('yes', 'no', 'unknown'));
 
 create table if not exists plumb.items (
   shop          text not null references plumb.shops,
@@ -124,3 +129,40 @@ begin
     end if;
   end loop;
 end $$;
+
+-- One row per section each time a shop is loaded: which standard file went in, when it was made,
+-- when it was loaded and how many rows it put in. This is what "Files uploaded" shows, and it is
+-- kept across reloads so the history stays.
+create table if not exists plumb.loads (
+  id           bigint generated always as identity primary key,
+  shop         text not null references plumb.shops,
+  loaded_at    timestamptz not null default now(),
+  section      text not null,          -- items, sales, purchases, stock, stock_rollforward
+  file         text not null,          -- the standard file that was loaded
+  file_made_at timestamptz,            -- when that file was written by the engine
+  rows         integer not null
+);
+alter table plumb.loads enable row level security;
+
+-- One row per file of the shop's own each time it is loaded: sales and purchase lines carry the name
+-- of the file they were read from, so each of those files gets its own dates. Kept across reloads.
+create table if not exists plumb.file_loads (
+  id          bigint generated always as identity primary key,
+  shop        text not null references plumb.shops,
+  loaded_at   timestamptz not null default now(),
+  section     text not null,           -- sales or purchases
+  source_file text not null,           -- the shop's own file, as the engine recorded it
+  rows        integer not null
+);
+alter table plumb.file_loads enable row level security;
+
+-- What changed with each load, worked out inside the load itself by comparing the shop's data just
+-- before with just after: new items, how far sales now reach, which stock moved most. Counts, names
+-- and quantities only. Kept across reloads.
+create table if not exists plumb.learned (
+  id        bigint generated always as identity primary key,
+  shop      text not null references plumb.shops,
+  loaded_at timestamptz not null default now(),
+  facts     jsonb not null
+);
+alter table plumb.learned enable row level security;
