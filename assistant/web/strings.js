@@ -28,6 +28,7 @@ export const EN = {
 
   ask: {
     next: "Ask next",
+    word: { ask: (said, name) => `When you say "${said}", do you always mean ${name}?`, yes: "Yes, remember it", no: "No", saved: (said, name) => `From now on, "${said}" means ${name}.`, where: "See your words" },
     view: {
       names: { items: "Items", running_out: "Running out", not_selling: "Not selling", selling_more: "Selling more", selling_less: "Selling less", top_sellers: "Top sellers", prices: "Prices" },
       title: (name, q) => q ? `${name}: ${q}` : name,
@@ -378,6 +379,8 @@ export const EN = {
     filter: { label: "Filters", type: "Type", from: "From", to: "To", category: "Category", clear: "Clear filters", types: { sale: "Sales", return: "Returns", purchase: "Purchases" } },
     notYet: "Not recorded yet",
     learned: {
+      words: "Your own words", wordsWhy: "You told Plumb what these mean. They stay with your shop.", means: "means", forget: "Forget it",
+      renamedTo: (name) => `This item is now called ${name}, so Plumb stopped using the word.`, goneItem: "This item is no longer on your list, so Plumb stopped using the word.", stillRight: "It still means this item",
       tookOut: "You removed a file.", removed: (file, what, n) => `${n} ${what === "purchases" ? "purchase" : "sales"} lines from "${file}" were removed. Importing that file again brings them back.`,
       latest: "latest", brought: (parts) => `You brought in: ${parts}.`,
       first: "This was the first time Plumb saw your shop.",

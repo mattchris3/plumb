@@ -9,7 +9,7 @@
     "suggest": "tsx src/suggest.ts",
     "decide": "tsx src/decide.ts",
     "review": "tsx src/review.ts",
-    "test": "tsx --test src/needs.test.ts",
+    "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

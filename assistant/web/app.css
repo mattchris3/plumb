@@ -755,3 +755,14 @@ html.vt .inner { animation: none; }
 .loadLine.still { animation: none; }
 @keyframes loadLine { 0% { opacity: 0; } 12%, 88% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .loadLine { animation: none; } }
+
+/* a word of the shop's own: asked under an answer, listed under What Plumb learned */
+.wordRow { align-items: center; margin: 12px 0 4px; font-size: 13px; }
+.wordRow button { padding: 7px 12px; font-size: 12px; color: var(--gray-300, #d4d4d8); }
+.wordRow button:hover { border-color: var(--accent); color: var(--white); }
+.wordList { list-style: none; margin: 10px 0 0; padding: 0; }
+.wordList li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.wordRow a, .wordList a { color: var(--white); text-underline-offset: 3px; }
+.wordList li { flex-wrap: wrap; justify-content: flex-start; }
+.wordList li > span { flex: 1 1 260px; }
+.wordList li > p { flex-basis: 100%; order: 3; margin: 0; }

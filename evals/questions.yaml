@@ -583,3 +583,18 @@
   note: must
   check: none
   sql: select 'x' where false
+
+# The shop's own words (assistant/src/words.ts). {item} is the last word of one item's name that no other item has, so
+# "the onyx one" can only be one item. Plumb must answer, and point the word out so that the app can ask about it.
+- id: word-offered
+  need: item, answered
+  question: How many of the {item} one do I have in stock?
+  item_sql: >
+    with w as (select item, lower((regexp_match(btrim(item_name), '([A-Za-z]{4,})$'))[1]) as word, in_stock, sold_in_window from plumb.v_selling_speed where shop = :'shop')
+    select word from w where word is not null and in_stock > 0
+    and (select count(*) from plumb.v_items i where i.shop = :'shop' and i.item_name ilike '%' || w.word || '%') = 1
+    and not exists (select 1 from plumb.v_items i where i.shop = :'shop' and i.category ilike '%' || w.word || '%')
+    and not exists (select 1 from plumb.v_shop_words k where k.shop = :'shop' and k.said ilike '%' || w.word || '%')
+    order by sold_in_window desc, item limit 1
+  sql: select round(in_stock) from plumb.v_selling_speed where shop = :'shop' and item_name ilike '%' || :'item' || '%' limit 1
+  word: select item from plumb.v_selling_speed where shop = :'shop' and item_name ilike '%' || :'item' || '%' limit 1

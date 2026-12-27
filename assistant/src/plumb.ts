@@ -10,6 +10,7 @@ import { pool } from "./db.js";
 import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
 import { askedAgain, givenBefore, NEED_RULES, readNeed, splitNeed, type AskedHow, type Need } from "./needs.js";
+import { checkWord, gist, itemsOf, knownWords, splitWord, spotWord, taughtBy, WORD_RULES, type Word } from "./words.js";
 import type { Ai } from "./ai.js";
 import { inOtherLanguage, languageOf, type Language } from "./language.js";
 
@@ -74,7 +75,7 @@ const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" 
 /** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
 const answerIn = (question: string, earlier: string[], screen: Language): Language =>
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
-const systemFor = (language: Language) => `${SYSTEM}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
+const systemFor = (language: Language, words: string) => `${SYSTEM}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
 const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
   name: t.name,
@@ -91,6 +92,7 @@ export interface Conversation {
   turn: number;
   asked?: string[];     // every question so far, so the same one is not offered again
   needs?: { question: string; need: Need }[];   // what each of them was about
+  offered?: string[];  // words Plumb already asked about, so it asks once
 }
 export const newConversation = (): Conversation => ({ messages: [], seen: [], evidence: [], turn: 0, asked: [] });
 
@@ -139,6 +141,8 @@ export interface Answer {
   slips: string[];            // names the model called that are no tool. Nothing ran, so nothing failed: it is told so and calls the right one
   results: string[];          // what each tool returned, in the same order as calls
   next: NextQuestion[];       // questions offered as a next step, each checked by checkNext
+  word: Word | null;          // a word of the shop's own to ask the owner about, checked by checkWord
+  wordRefused?: string;       // one Plumb pointed out that the check turned down, for the tests and the log
   need: Need;                 // what the question was about, and whether the owner got it
   again: boolean;             // the owner seems to have had to ask it again
   dropped: { question: string; why: string }[];   // offers the check refused, for the tests and the log
@@ -158,7 +162,7 @@ export interface Checked {
 export async function answer(ai: Ai, session: Session, talk: Conversation, question: string, language: Language = "en"): Promise<Answer> {
   const { messages, seen } = talk;
   const start = messages.length;
-  const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], need: readNeed(null, [], null), again: false, tokens: { input: 0, output: 0, cached: 0 } };
+  const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], word: null, need: readNeed(null, [], null), again: false, tokens: { input: 0, output: 0, cached: 0 } };
   const stop = (why: string, say: string) => {
     out.stopped = why;
     out.text = say;
@@ -167,6 +171,12 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
 
   const say = answerIn(question, talk.asked ?? [], language);
   let stated: string | null = null;   // the line on which Plumb says what the question was about
+  // Only the owner teaches Plumb a word, but it holds for everyone in the shop.
+  const known = await taughtBy(session.shop), words = known?.words ?? [];
+  const mayTeach = session.role === "owner" && known !== null;
+  const own = [mayTeach ? WORD_RULES : "", knownWords(words)].filter(Boolean).map((t) => `${t}\n\n`).join("");
+  if (words.some((w) => question.toLowerCase().includes(w.said.toLowerCase()))) talk.evidence.push(knownWords(words));   // the auditor should know them too
+  let taught: string | null = null;   // the line on which Plumb points out a word
   let slip = -1;      // where in the conversation an answer in the wrong language stands
   talk.turn += 1;
   (talk.asked ??= []).push(question);
@@ -176,7 +186,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     const response = await ai.client.messages.create({
       model: ai.model,
       max_tokens: 16000,
-      system: systemFor(say),
+      system: systemFor(say, own),
       tools: toolsFor(ai),
       messages,
       output_config: { effort: EFFORT },
@@ -200,12 +210,14 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "assistant", content: response.content });
     const asked = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
     if (response.stop_reason !== "tool_use" || asked.length === 0) {
-      const { text, line } = splitNeed(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      const { text: whole, line } = splitNeed(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      const { text, line: pointed } = splitWord(whole);
+      taught = pointed ?? taught;
       stated = line ?? stated;
       // Told the language, a model can still slip into another one. Then it is asked once to say the same again.
       if (slip < 0 && turn < MAX_TURNS - 1 && inOtherLanguage(splitNext(text).text, say)) {
         slip = messages.length - 1;
-        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep the line that starts with >> need as it is. Keep every figure and item name exactly as it is, and add nothing.` });
+        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep the lines that start with >> need and >> word as they are. Keep every figure and item name exactly as it is, and add nothing.` });
         continue;
       }
       if (slip >= 0) messages.splice(slip, 2);     // keep only the answer the owner sees, not the slip and the request
@@ -237,6 +249,18 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "user", content: results });
   }
   out.need = readNeed(stated, out.calls, out.stopped, givenBefore(talk.needs ?? []), question);
+  if (known && mayTeach && !out.stopped) {
+    const given = talk.evidence.map((e) => e.slice(e.indexOf(" -> ") + 1));     // what the tools gave, not what Plumb searched for
+    const items = await itemsOf(session.shop).catch(() => []);
+    const check = (line: string) => checkWord(line, talk.asked ?? [], given, known, items);
+    let word = taught ? check(taught) : null;
+    if (typeof word === "string") out.wordRefused = `${taught!.trim()}: ${word}`;
+    if (word === null || typeof word === "string") {      // the AI forgot it or got it wrong: the code looks for one that the answer is about
+      const spotted = spotWord(question, items), found = spotted && check(spotted);
+      word = found && typeof found === "object" && out.text.toLowerCase().includes(found.item_name.toLowerCase()) ? found : null;
+    }
+    if (word && !(talk.offered ??= []).includes(gist(word.said))) { talk.offered.push(gist(word.said)); out.word = word; }
+  }
   out.again = askedAgain(question, out.need, talk.needs ?? []);
   (talk.needs ??= []).push({ question, need: out.need });
   return out;

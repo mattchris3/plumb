@@ -5,7 +5,7 @@
 -- Run this file again at any time. It drops and rebuilds every view, because Postgres cannot
 -- change a view's columns in place, then gives the assistant's read-only login its access back.
 drop view if exists plumb.v_price_list, plumb.v_suppliers, plumb.v_reorder_history, plumb.v_category_sales, plumb.v_top_sellers, plumb.v_sales_windows,
-  plumb.v_order_advice, plumb.v_loads, plumb.v_learned, plumb.v_file_loads, plumb.v_source_files, plumb.v_purchase_register, plumb.v_sales_register, plumb.v_shop_settings, plumb.v_stock_check, plumb.v_trend, plumb.v_not_selling,
+  plumb.v_shop_words, plumb.v_order_advice, plumb.v_loads, plumb.v_learned, plumb.v_file_loads, plumb.v_source_files, plumb.v_purchase_register, plumb.v_sales_register, plumb.v_shop_settings, plumb.v_stock_check, plumb.v_trend, plumb.v_not_selling,
   plumb.v_running_out, plumb.v_selling_speed, plumb.v_stock_on_hand, plumb.v_sales_by_month,
   plumb.v_sales_by_week, plumb.v_sales_by_day, plumb.v_sales_through, plumb.v_sales_lines, plumb.v_data_date, plumb.v_suggestions, plumb.v_items, plumb.v_money cascade;
 
@@ -49,6 +49,15 @@ select c.shop, c.item_code, c.item_kind, c.selling_price, c.item_name, coalesce(
        c.original_name, c.original_category, c.original_unit
 from corrected c
 left join usual w on w.shop = c.shop and w.same = lower(regexp_replace(btrim(c.category), '\s+', ' ', 'g'));
+
+-- The shop's own words that are switched on. holds: the item still has the name it had when the owner said yes. A code can
+-- be given to another product, and then the word must not follow it there by itself.
+create or replace view plumb.v_shop_words as
+select n.id, n.shop, n.kind, n.said, n.item, n.item_name, i.item_name as name_now, n.learned_at,
+       coalesce(lower(regexp_replace(btrim(i.item_name), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(n.item_name), '\s+', ' ', 'g')), false) as holds
+from plumb.shop_notes n
+left join plumb.v_items i on i.shop = n.shop and i.item_code = n.item
+where n.ended_at is null;
 
 -- Suggestions with the item's name, for listing.
 create or replace view plumb.v_suggestions as
@@ -398,7 +407,7 @@ begin
       plumb.v_sales_by_week, plumb.v_sales_by_month, plumb.v_stock_on_hand, plumb.v_selling_speed,
       plumb.v_running_out, plumb.v_not_selling, plumb.v_trend, plumb.v_stock_check, plumb.v_shop_settings,
       plumb.v_sales_register, plumb.v_purchase_register, plumb.v_source_files, plumb.v_file_loads, plumb.v_learned, plumb.v_loads,
-      plumb.v_sales_windows, plumb.v_top_sellers, plumb.v_category_sales, plumb.v_reorder_history, plumb.v_suppliers, plumb.v_price_list, plumb.v_order_advice
+      plumb.v_sales_windows, plumb.v_top_sellers, plumb.v_category_sales, plumb.v_reorder_history, plumb.v_suppliers, plumb.v_price_list, plumb.v_order_advice, plumb.v_shop_words
       to plumb_reader;
   end if;
 end $$;

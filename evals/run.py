@@ -208,6 +208,8 @@ def ask(shop, role, question, first=()):
     cached = re.findall(r"\[usage\] .*\((\d+) from cache\)", done.stderr)
     return {"model": model[-1] if model else None, "tokens_cached": sum(map(int, cached)), "answer": done.stdout.strip(), "crashed": done.returncode != 0, "errors": done.stderr.strip()[-400:],
             "tool_lines": [l.strip() for l in last if "[tool]" in l],
+            "word": next((l.split("[word]", 1)[1].strip() for l in last if "[word]" in l), ""),
+            "word_refused": next((l.split("[word refused]", 1)[1].strip() for l in last if "[word refused]" in l), ""),
             "slips": [l.split("[slip]", 1)[1].strip() for l in last if "[slip]" in l],
             "results": [l for l in lines if "[result]" in l or "[tool]" in l or "[earlier" in l],
             "need": next((l.split("[need]", 1)[1].strip() for l in last if "[need]" in l), ""),
@@ -280,6 +282,10 @@ def main():
             wrong = follow_offer(shop, case.get("role", "owner"), question, first, got)
         else:
             wrong = score(case, expected, got["answer"], got["tool_lines"])
+            if case.get("word"):
+                code = "".join(query(url, shop, case["word"], item)[:1])
+                if [x.strip() for x in got["word"].split("|")][1:2] != [code]:
+                    wrong.append(f"pointed out {got['word'] or 'no word'}, should be one for item {code}" + (f" (refused: {got['word_refused']})" if got["word_refused"] else ""))
             if case.get("note") == "must" and not noted_right(case, got["need"]):
                 wrong.append(f"noted as {got['need'] or 'nothing'}, should be {case['need']}")
             failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
@@ -302,6 +308,8 @@ def main():
                    "Tool calls: " + ("; ".join(l.replace('[tool] ', '') for l in got["tool_lines"]) or "none"), "",
                    "Ask Plumb said:", "", got["answer"], ""]
         report += [f"Noted as: {got['need'] or 'nothing'}" + (f" (should be {case['need']})" if case.get("need") else ""), ""]
+        if got["word"]:
+            report += ["Would ask to remember: " + got["word"], ""]
         if got["slips"]:
             report += ["Slip, nothing ran: " + "; ".join(got["slips"]), ""]
         if wrong:
@@ -332,6 +340,7 @@ def main():
         f"{sum(1 for r in results if r['words'] > WORD_LIMIT)} answers ran over {WORD_LIMIT} words.",
         f"{sum(1 for r in results if r['offers'])} of {len(results)} answers offered next questions "
         f"({sum(len(r['offers']) for r in results)} in all). The code check dropped {sum(len(r['dropped']) for r in results)} more before they were shown.",
+        *([f"Plumb would have asked to remember a word in {sum(1 for r in results if r['word'])} answers: " + "; ".join(f"{r['id']} ({r['word']})" for r in results if r["word"]) + "."] if any(r["word"] for r in results) else []),
         *([f"In {sum(1 for r in results if r['slips'])} answers the AI first called a name that is no tool. Nothing ran, and it then went on; that costs a few seconds and is not counted as a failure."] if any(r["slips"] for r in results) else []),
         f"Answered by {', '.join(sorted({r['model'] for r in results if r['model']})) or 'no model'}.",
         f"Per question on average: {sum(r['tokens_in'] for r in measured) // m} tokens in "

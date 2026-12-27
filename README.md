@@ -103,6 +103,11 @@ This is an early version. Everything below runs on made-up data that ships with 
 - This is not model training and nothing adjusts itself. Real questions decide what gets tested; a
   person decides what to change; the tests show whether the change helped.
 
+**What Plumb may adjust** (`assistant/src/words.ts`)
+- The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once
+  whether to remember it. Only the owner's tap saves it (`plumb.shop_notes`), it stays with that shop, and it can be
+  taken back under What Plumb learned. A word decides which item a question is about. It never changes a figure.
+
 **The interface** (`assistant/src/server.ts`, `assistant/web/`)
 - A small local web server and four plain files: no framework, no build step. A dark dashboard with a
   grouped sidebar: Ask Plumb; Analytics (Velocity, Trends, Sellers, Buying, Prices, Anomalies, Profit, locked); Data (Items, Sales,

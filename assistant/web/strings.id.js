@@ -26,6 +26,7 @@ export const ID = {
   failed: "Plumb tidak dapat memuat bagian ini. Pastikan server berjalan, lalu muat ulang halaman.",
 
   ask: {
+    word: { ask: (said, name) => `Kalau Anda bilang "${said}", maksudnya selalu ${name}?`, yes: "Ya, ingat ini", no: "Bukan", saved: (said, name) => `Mulai sekarang, "${said}" berarti ${name}.`, where: "Lihat istilah Anda" },
     next: "Tanya berikutnya",
     view: {
       names: { items: "Barang", running_out: "Hampir habis", not_selling: "Tidak laku", selling_more: "Penjualan naik", selling_less: "Penjualan turun", top_sellers: "Terlaris", prices: "Harga" },
@@ -362,6 +363,8 @@ export const ID = {
     filter: { label: "Saringan", type: "Jenis", from: "Dari", to: "Sampai", category: "Kategori", clear: "Hapus saringan", types: { sale: "Penjualan", return: "Retur", purchase: "Pembelian" } },
     notYet: "Belum tercatat",
     learned: {
+      words: "Istilah Anda sendiri", wordsWhy: "Anda yang memberi tahu Plumb artinya. Istilah ini hanya untuk toko Anda.", means: "berarti", forget: "Lupakan",
+      renamedTo: (name) => `Barang ini sekarang bernama ${name}, jadi Plumb berhenti memakai istilah itu.`, goneItem: "Barang ini tidak ada lagi di daftar Anda, jadi Plumb berhenti memakai istilah itu.", stillRight: "Artinya masih barang ini",
       tookOut: "Anda menghapus satu file.", removed: (file, what, n) => `${n} baris ${what === "purchases" ? "pembelian" : "penjualan"} dari "${file}" dihapus. Impor lagi file itu untuk mengembalikannya.`,
       latest: "terbaru", brought: (parts) => `Anda memasukkan: ${parts}.`,
       first: "Ini pertama kalinya Plumb melihat toko Anda.",
@@ -673,6 +676,12 @@ const SENTENCES = [
   // when there is no answer
   [/^Ask Plumb declined to answer that question\.$/, () => "Tanya Plumb tidak bisa menjawab pertanyaan itu."],
   [/^Plumb had no answer that time\. Please ask again\.$/, () => "Plumb belum punya jawaban kali ini. Silakan tanya lagi."],
+  [/^Only the owner can teach Plumb a word\.$/, () => "Hanya pemilik yang bisa mengajari Plumb istilah baru."],
+  [/^Only the owner can take a word back\.$/, () => "Hanya pemilik yang bisa menghapus istilah."],
+  [/^Plumb cannot use that word for this item\.$/, () => "Plumb tidak bisa memakai istilah itu untuk barang ini."],
+  [/^Plumb already remembers as many words as it can\. Forget one first\.$/, () => "Plumb sudah mengingat istilah sebanyak yang bisa. Lupakan satu dulu."],
+  [/^No such word\.$/, () => "Istilah itu tidak ada."],
+  [/^Say which word\.$/, () => "Sebutkan istilah yang mana."],
   [/^The answer was cut off before it finished\. Try a narrower question\.$/, () => "Jawabannya terpotong sebelum selesai. Coba pertanyaan yang lebih sempit."],
   [/^Stopped: the question needed more steps than allowed\.$/, () => "Berhenti: pertanyaan ini butuh langkah lebih banyak dari yang diizinkan."],
 ];

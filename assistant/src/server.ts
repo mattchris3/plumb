@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { aiError, aiFor } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
 import { ASKED_HOW } from "./needs.js";
+import { clash, itemsOf, MAX_WORDS, tidyWord } from "./words.js";
 import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
@@ -512,7 +513,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
         checks.set(token, checked);
       })
       .catch((error) => checks.set(token, { id: null, flags: [], untraced: [], audit: null, notSaved: (error as Error).message }));
-    return { conversation: id, text: a.text, stopped: a.stopped, next: a.next.map((n) => n.question), view: shownList(a.calls), tools: a.calls.map((c) => ({ tool: c.tool, outcome: c.outcome })), check: token };
+    return { conversation: id, text: a.text, stopped: a.stopped, next: a.next.map((n) => n.question), word: a.word, view: shownList(a.calls), tools: a.calls.map((c) => ({ tool: c.tool, outcome: c.outcome })), check: token };
   },
 
   // What the shop has given Plumb so far: counts per kind of data and when each part was last loaded.
@@ -633,6 +634,46 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   "POST /api/sessions": async (req) => {
     const input = await body(req);
     return keepSession(String(input.id ?? "").slice(0, 60), input.keep !== false);
+  },
+
+  // The shop's own words (words.ts). Kept only when the owner says yes, and ended, not erased, when they take one back.
+  "GET /api/words": async () => ({ words: (await reader.query("select id::int, said, item, item_name, name_now, holds, learned_at from plumb.v_shop_words where shop = $1 and kind = 'word' order by learned_at desc, id desc", [session.shop]).catch(() => ({ rows: [] }))).rows, mayChange: session.role === "owner" }),
+
+  // yes: the word means that item from now on, in place of anything it meant before. no: do not ask about it again.
+  "POST /api/words": async (req) => {
+    if (session.role !== "owner") throw new Refused(403, "Only the owner can teach Plumb a word.");
+    const input = await body(req), said = tidyWord(String(input.said ?? "")), code = String(input.item ?? ""), yes = input.yes !== false;
+    const items = await itemsOf(session.shop), item = items.find((i) => i.code === code);
+    if (!item || clash(said, code, items)) throw new Refused(400, "Plumb cannot use that word for this item.");
+    const talk = typeof input.conversation === "string" ? input.conversation.slice(0, 60) : null;
+    // One step, one at a time for a shop, so there is never a moment with two meanings, or with none when the new one cannot be saved.
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(hashtext('plumb words ' || $1))", [session.shop]);
+      await client.query(`update plumb.shop_notes set ended_at = now(), ended_by = $3 where shop = $1 and lower(said) = lower($2) and ended_at is null${yes ? "" : " and kind = 'declined'"}`, [session.shop, said, session.actor]);
+      const { rows: [held] } = await client.query("select count(*)::int as n from plumb.shop_notes where shop = $1 and kind = 'word' and ended_at is null", [session.shop]);
+      if (yes && held.n >= MAX_WORDS) throw new Refused(400, "Plumb already remembers as many words as it can. Forget one first.");
+      await client.query("insert into plumb.shop_notes (shop, kind, said, item, item_name, learned_by, conversation) values ($1, $2, $3, $4, $5, $6, $7)", [session.shop, yes ? "word" : "declined", said, code, item.name, session.actor, talk]);
+      await client.query("select plumb.log_call($1, $2, 'owner', $3, $4::jsonb, true, 1)", [session.shop, session.actor, yes ? "word_learned" : "word_declined", JSON.stringify({ said, item: code })]);
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+    return { ok: true };
+  },
+
+  "POST /api/words/forget": async (req) => {
+    if (session.role !== "owner") throw new Refused(403, "Only the owner can take a word back.");
+    const id = Number((await body(req)).id);
+    if (!Number.isInteger(id)) throw new Refused(400, "Say which word.");
+    const { rowCount } = await owner.query("update plumb.shop_notes set ended_at = now(), ended_by = $3 where shop = $1 and id = $2 and ended_at is null", [session.shop, id, session.actor]);
+    if (!rowCount) throw new Refused(404, "No such word.");
+    await owner.query("select plumb.log_call($1, $2, 'owner', 'word_forgotten', $3::jsonb, true, 1)", [session.shop, session.actor, JSON.stringify({ id })]);
+    return { ok: true };
   },
 
   "GET /api/checked": async (_req, url) => {

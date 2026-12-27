@@ -108,6 +108,25 @@ create table if not exists plumb.needs (
 create index if not exists needs_shop on plumb.needs (shop, need);
 alter table plumb.needs enable row level security;
 
+-- What a shop taught Plumb about itself. For now its own words for items: "the oak one" is item 200103. Only the owner
+-- adds one, by saying yes in the app, and only for their own shop. Taking one back ends it and keeps the line, so the
+-- history stays readable. It never touches a figure.
+create table if not exists plumb.shop_notes (
+  id          bigint generated always as identity primary key,
+  shop        text not null,
+  kind        text not null check (kind in ('word', 'declined')),   -- declined: the owner said no, so it is not asked again
+  said        text not null check (length(said) between 2 and 40),
+  item        text not null,                      -- the item code it stands for
+  item_name   text not null,                      -- its name when the owner said yes: if that changes, the owner is asked again
+  learned_by  text not null,
+  learned_at  timestamptz not null default now(),
+  conversation text,                              -- where it was learned, in plumb.answers
+  ended_at    timestamptz,                        -- taken back, or replaced by a newer meaning
+  ended_by    text
+);
+create unique index if not exists shop_notes_one_meaning on plumb.shop_notes (shop, kind, lower(said)) where ended_at is null;
+alter table plumb.shop_notes enable row level security;
+
 -- The conversations a person chose to keep, shown on the Sessions page. The questions and answers themselves
 -- stay in plumb.answers; taking a session off the list deletes nothing there.
 create table if not exists plumb.sessions (

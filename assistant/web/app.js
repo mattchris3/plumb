@@ -305,6 +305,20 @@ function sourceLine(x) {
   return el("p", {}, parts.join(" "));
 }
 
+/** Plumb noticed a word the owner uses for an item. It is kept only when they say yes, and asked once. */
+function wordOffer(x, to) {
+  if (!x.word || x.word.answered === "no") return "";
+  const W = S.ask.word;
+  if (x.word.answered === "yes") return el("p", { class: "wordRow quiet" }, W.saved(x.word.said, x.word.item_name), " ", el("a", { href: "#imports/files/learned" }, W.where));
+  const yes = el("button", { type: "button", on: { click: async () => {
+    yes.disabled = true;
+    try { await api("/api/words", { said: x.word.said, item: x.word.item, conversation: x.conversation }); x.word.answered = "yes"; to.redraw?.(); }
+    catch (error) { ask.textContent = error.message; yes.disabled = false; }
+  } } }, W.yes);
+  const ask = el("span", {}, W.ask(x.word.said, x.word.item_name));
+  return el("div", { class: "chips wordRow", role: "group" }, ask, yes, el("button", { type: "button", on: { click: () => { x.word.answered = "no"; api("/api/words", { said: x.word.said, item: x.word.item, conversation: x.conversation, yes: false }).catch(() => {}); to.redraw?.(); } } }, W.no));
+}
+
 /** Under an answer: what it was worked out from, what the checker found, then the owner's own verdict. */
 function afterAnswer(x) {
   if (x.stopped) return null;
@@ -504,6 +518,7 @@ function askView(page, talk, top) {
         ...talk.exchanges.flatMap((x) => [el("div", { class: "msgUser" + fresh(x, "asked") }, x.question),
           x.text === null ? thinking() : el("div", { class: "msgBot" + (x.failed ? " failed" : "") + fresh(x, "answered") }, prose(x.text)),
           x.text === null ? "" : listView(x),
+          x.text === null ? "" : wordOffer(x, talk),
           // Next questions Plumb offered, under the newest answer only. A tap asks it like a typed question.
           x.text !== null && x === talk.exchanges.at(-1) && x.next?.length && !talk.busy
             ? el("div", { class: "chips nextRow", role: "group", "aria-label": S.ask.next }, el("span", { class: "quiet" }, S.ask.next),
@@ -1019,7 +1034,18 @@ function learnedPage() {
     }
   }
   load();
-  return [body, foot, el("p", { class: "note" }, W.note)];
+  // The shop's own words stand above the loads: they are what the owner taught Plumb, and can be taken back here.
+  const words = el("div");
+  const loadWords = async () => {
+    const { words: known, mayChange } = await api("/api/words").catch(() => ({ words: [] }));
+    words.replaceChildren(...(known.length ? [el("div", { class: "learnCard" }, el("div", { class: "kpiLabel" }, W.words), el("div", { class: "quiet" }, W.wordsWhy),
+      el("ul", { class: "wordList" }, known.map((w) => el("li", {}, el("span", {}, `"${w.said}" `, el("span", { class: "quiet" }, W.means), " ", el("a", { href: `#item/${encodeURIComponent(w.item)}` }, w.item_name)),
+        !w.holds ? el("p", { class: "quiet" }, w.name_now ? W.renamedTo(w.name_now) : W.goneItem) : "",
+        mayChange && !w.holds && w.name_now ? el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words", { said: w.said, item: w.item }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.stillRight) : "",
+        mayChange ? el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words/forget", { id: w.id }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.forget) : ""))))] : []));
+  };
+  loadWords();
+  return [words, body, foot, el("p", { class: "note" }, W.note)];
 }
 
 // One of the shop's own files as a page: what Plumb read from it, when it was loaded, and every line.
