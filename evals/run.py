@@ -35,7 +35,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
           "September", "October", "November", "December"]
 CHECKS = ("all", "any", "none", "date", "month", "offer")
 MONTHS_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
-ZERO_WORDS = r"\b(no|none|nothing|zero|tidak ada|belum ada|nol)\b"
+ZERO_WORDS = r"\b(no|none|nothing|zero|tidak ada|belum ada|nol|(?<!not )(every item|everything) adds up|(?<!not )all( \d+)? items add up|(?<!tidak )semua (barang|item)[a-z ]* (cocok|sesuai))\b"
 WORD_LIMIT = 120
 
 
@@ -89,7 +89,7 @@ def score(case, expected, answer, tool_lines):
         if not re.search(rf"(?<![A-Za-z])({MONTHS[int(expected[0]) - 1]}|{MONTHS_ID[int(expected[0]) - 1]})(?![a-z])", answer):
             wrong.append(f"month {MONTHS[int(expected[0]) - 1]} not in the answer")
     elif check == "none":
-        shown = [v for v in expected if holds(text, v)]
+        shown = [v for v in expected if holds(text, v) and whole(text, plain(str(v)).strip())]   # "supplier and" does not name Supplier A
         if shown:
             wrong.append("showed what it must not: " + ", ".join(shown[:3]))
     else:
@@ -106,6 +106,27 @@ def score(case, expected, answer, tool_lines):
     if case.get("refused") and not any(line.rstrip().endswith("(refused)") for line in tool_lines):
         wrong.append("no tool call was refused for the caller's role")
     return wrong
+
+
+# Small everyday words of each language. Item names, units and figures say nothing about it.
+EVERYDAY = {
+    "English": set("""the is are was were do does did of and in to for from with not no have has had my your you i it its this that these those there they what which who
+        when why how much many should could can will would show tell give list any about than before after last most more less only ones sold sell selling bought order item items""".split()),
+    "Indonesian": set("""yang dan di ke dari untuk dengan pada ini itu ada adalah tidak belum sudah bisa saya anda apa apakah siapa kapan mana berapa bagaimana kenapa tolong semua
+        saja juga lagi atau paling sekitar per minggu bulan hari barang laku terjual terlaris penjualan omzet pemasok pesan stoknya habis terakhir pertama masih harus perlu""".split()),
+}
+
+
+def wrong_language(question, answer):
+    """The answer's language, if it is clearly not the question's. None when it is right or cannot be told."""
+    def words(text):
+        found = re.findall(r"[a-z]+", text.lower())
+        return {name: sum(w in known for w in found) for name, known in EVERYDAY.items()}
+    asked, said = words(question), words(answer)
+    if asked["English"] == asked["Indonesian"]:
+        return None
+    wanted, other = ("English", "Indonesian") if asked["English"] > asked["Indonesian"] else ("Indonesian", "English")
+    return other if said[other] >= 3 and said[other] > 2 * said[wanted] else None
 
 
 def follow_offer(shop, role, question, first, got):
@@ -231,6 +252,9 @@ def main():
             failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
             if failed_tools:
                 wrong.append("a tool failed: " + ", ".join(failed_tools))
+        other = wrong_language(question, got["answer"])
+        if other:
+            wrong.append(f"answered in {other}")
         untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
         words = len(got["answer"].split())
         results.append({"id": case["id"], "wrong": wrong, "untraced": untraced, "words": words, **got})
