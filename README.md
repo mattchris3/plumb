@@ -112,6 +112,11 @@ This is an early version. Everything below runs on made-up data that ships with 
   comes out wrong stops it. So does a change that does not do what it is for.
 - The Accuracy page then shows both answers, and a person presses Use it or Leave it. The line goes into the file; the commit
   is theirs. The page shows this only in a copy that has its git folder.
+- Plumb also says what keeps going wrong in the questions people really asked (`notice.ts`): the same miss three times in 90
+  days, or one answer marked wrong. Code counts them. When something has to be built, it only writes the request. When a line
+  may help, a person can ask for one: the AI drafts it, and it then waits for the same test and the same yes.
+- A drafted line waits in `evals/private/changes/`, which git ignores, because it holds a shop's real questions. Only the line
+  itself goes into the playbook. The AI is never shown the test questions.
 
 **What Plumb may adjust** (`assistant/src/words.ts`)
 - The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once

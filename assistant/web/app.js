@@ -695,7 +695,7 @@ function accuracyPage() {
       el("p", {}, badge(W.states[c.state], c.state === "ready" || c.state === "yes" ? "positive" : c.state === "broke" || c.state === "wrong" ? "warning" : undefined), " ", el("span", { class: "quiet" }, W.parts[c.part])),
       c.was ? [el("div", { class: "kpiLabel" }, W.out), el("p", { class: "changeLine quiet" }, c.was.replace(/^- /, ""))] : null,
       c.line ? [el("div", { class: "kpiLabel" }, W.add), el("p", { class: "changeLine" }, c.line.replace(/^- /, ""))] : null,
-      el("p", { class: "quiet" }, c.why),
+      el("p", { class: "quiet" }, c.why), c.miss && !c.decided ? el("p", { class: "quiet" }, W.suggested(c.times)) : null, c.since ? el("p", {}, W.since(c.since)) : null,
       c.state === "wrong" ? el("p", {}, c.wrong) : W.notes[c.state] ? el("p", {}, W.notes[c.state]) : null, run,
       r && c.state !== "old" && c.state !== "wrong" ? [el("p", {}, W.score(r), " ", el("span", { class: "quiet" }, W.tested(stamp(r.at), r.shop))),
         ...r.broke.length ? [el("div", { class: "kpiLabel" }, W.broken), el("ul", { class: "plainList" }, r.broke.map((b) => el("li", {}, b.question, " ", el("span", { class: "quiet" }, b.wrong.join("; ")))))] : [],
@@ -706,9 +706,30 @@ function accuracyPage() {
       el("p", { class: "said act", role: "status" }));
   }
 
+  // Something that keeps going wrong: what was asked, and the one thing that can be done about it.
+  function missCard(m) {
+    const M = A.misses;
+    const suggest = el("button", { class: "btn primary", type: "button", on: { click: async () => {
+      const said = suggest.closest(".change").querySelector(".said");
+      suggest.disabled = true; suggest.textContent = M.thinking; said.textContent = "";
+      try { await api("/api/changes/suggest", { key: m.key }); load(); } catch (error) { said.textContent = error.message; suggest.disabled = false; suggest.textContent = M.suggest; }
+    } } }, M.suggest);
+    const copy = el("button", { class: "btn", type: "button", on: { click: async () => {
+      try { await navigator.clipboard.writeText(M.request(M.kinds[m.kind], M.needs[m.need] ?? m.need, m)); copy.textContent = M.copied; } catch { /* no clipboard here */ }
+    } } }, M.copy);
+    return el("div", { class: "change" },
+      el("p", {}, el("span", { class: "nm" }, M.kinds[m.kind]), " ", el("span", { class: "quiet" }, `${M.needs[m.need] ?? m.need} · ${M.times(m.times, stamp(m.last))}`)),
+      m.missing.length ? el("p", { class: "quiet" }, `${M.missing}: ${m.missing.join("; ")}`) : null,
+      el("div", { class: "kpiLabel" }, M.asked), el("ul", { class: "plainList" }, m.asked.map((a) => el("li", {}, a.question, a.note ? el("span", { class: "quiet" }, ` ${a.note}`) : null))),
+      m.what === "line" ? null : el("p", { class: "quiet" }, M[m.what]),
+      el("div", { class: "cardActions" }, m.what === "build" ? copy : m.what === "line" ? m.line ? el("span", { class: "quiet" }, M.waits) : suggest : null),
+      el("p", { class: "said act", role: "status" }));
+  }
+
   async function load() {
     try {
-      const { changes, failed } = await api("/api/changes").catch((error) => ({ changes: [], failed: error.message }));      // the rest of the page still shows
+      const { changes, misses = [], failed } = await api("/api/changes").catch((error) => ({ changes: [], failed: error.message }));      // the rest of the page still shows
+      const shown = changes.filter((c) => c.state !== "no" && c.state !== "back");      // turned down or taken back: kept in its file, off the page
       const d = await api(`/api/accuracy${all ? "?all=1" : ""}`);
       const t = d.totals, run = d.runs.find((r) => !r.partial) ?? d.runs[0];
       const tab = (label, on, to) => el("button", { class: "btn" + (on ? " primary" : ""), type: "button", "aria-pressed": String(on), on: { click: () => { all = to; load(); } } }, label);
@@ -718,7 +739,8 @@ function accuracyPage() {
           kpi(C.clean, t.answers ? A.percent(t.clean, t.answers) : "–", C.cleanNote(t.answers)),
           kpi(C.auditor, d.agreement.judged ? A.percent(d.agreement.agreed, d.agreement.judged) : C.auditorNone, C.auditorNote(d.agreement)),
           kpi(C.waiting, number(t.waiting), C.waitingNote(t))),
-        failed ? section(A.changes.title, null, el("p", {}, failed)) : changes.length ? section(A.changes.title, A.changes.about, ...[...changes].sort((a, b) => !!a.decided - !!b.decided).map(changeCard)) : null,
+        failed ? section(A.changes.title, null, el("p", {}, failed)) : shown.length ? section(A.changes.title, A.changes.about, ...[...shown].sort((a, b) => !!a.decided - !!b.decided).map(changeCard)) : null,
+        misses.length ? section(A.misses.title, A.misses.about, ...misses.map(missCard)) : null,
         section(A.review, A.reviewAbout,
           el("div", { class: "bar" }, el("div", { class: "cardActions" }, tab(A.waitingTab, !all, false), tab(A.allTab, all, true))),
           d.rows.length ? table([

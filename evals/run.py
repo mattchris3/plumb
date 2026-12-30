@@ -230,7 +230,7 @@ def judge(url, shop, case, question, first, item, expected, env=None):
     elif case.get("check") == "offer":
         wrong = follow_offer(shop, case.get("role", "owner"), question, first, got, env)
     else:
-        wrong = score(case, expected, got["answer"], got["tool_lines"])
+        wrong = [] if case.get("check") == "aim" else score(case, expected, got["answer"], got["tool_lines"])      # aim: a real question with no answer key, see compare.py
         if case.get("word"):
             code = "".join(query(url, shop, case["word"], item)[:1])
             if [x.strip() for x in got["word"].split("|")][1:2] != [code]:

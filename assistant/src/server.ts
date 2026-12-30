@@ -27,7 +27,8 @@ import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
-import { decide, fingerprint, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict } from "./playbook.js";
+import { notice, savedRows, since, suggestLine } from "./notice.js";
+import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict } from "./playbook.js";
 import { shortNames } from "./names.js";
 import { FAMILY_MIN, LISTS, OTHER } from "./lists.js";
 
@@ -45,7 +46,7 @@ const session: Session = {
 if (session.role !== "owner" && session.role !== "staff") throw new Error("--role must be owner or staff");
 const port = Number(options["--port"] ?? 4173);
 
-let deciding = false;
+let deciding = false, suggesting = false;
 const DEVELOPER = existsSync(join(WEB, "..", "..", ".git"));      // the copy a person commits from
 
 const ai = aiFor(session.shop);
@@ -691,9 +692,13 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   // Plumb that has its git folder: a shop's own owner never sees it.
   "GET /api/changes": async () => {
     if (session.role !== "owner" || !DEVELOPER) return { changes: [] };
-    const book = readPlaybook(), names = await shopNames();
-    return { changes: readChanges().map((c) => {
-      if (c.decided) return { ...c, state: c.decided, result: null, may_undo: c.decided === "yes" && !problem(undone(c), partFile(c.part)) };
+    const book = readPlaybook(), [names, rows] = await Promise.all([shopNames(), savedRows(owner, session.shop)]);
+    const changes = readChanges(session.shop);
+    // a line that waits or is in use answers the miss; one turned down or taken back leaves room for another
+    const misses = notice(rows).map((m) => ({ ...m, line: changes.filter((c) => c.miss === m.key).some((c) => !c.decided || c.decided === "yes") }));
+    return { misses, changes: changes.map((c) => {
+      if (c.decided) return { ...c, state: c.decided, result: null, may_undo: c.decided === "yes" && !problem(undone(c), partFile(c.part)),
+        since: c.decided === "yes" && c.miss ? since(rows, c.miss, c.decided_at!) : null };
       const result = readResult(c.id, session.shop), wrong = problem(c, partFile(c.part), names);
       return { ...c, state: wrong ? "wrong" : verdict(c, result, book), wrong, result, print: fingerprint(c, book) };
     }) };
@@ -704,7 +709,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     if (deciding) throw new Refused(409, "Another answer is being saved. Open the page again.");
     deciding = true;      // one at a time: two presses at once would write the line twice
     try {
-      const change = readChanges().find((c) => c.id === input?.id);
+      const change = readChanges(session.shop).find((c) => c.id === input?.id);
       if (!change || !["yes", "no", "back"].includes(answer)) throw new Refused(400, "Say which change, and yes or no.");
       if (answer === "back" ? change.decided !== "yes" : change.decided) throw new Refused(409, "This change was already decided. Open the page again.");
       const wrong = answer === "no" ? null : problem(answer === "back" ? undone(change) : change, partFile(change.part), answer === "yes" ? await shopNames() : []);
@@ -716,6 +721,26 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       decide(change, answer);
       return { ok: true };
     } finally { deciding = false; }
+  },
+
+  // Draft one line against something that keeps going wrong (notice.ts). It only waits: the tests and a person come after.
+  "POST /api/changes/suggest": async (req) => {
+    if (session.role !== "owner" || !DEVELOPER) throw new Refused(403, "This copy of Plumb cannot change how Plumb talks.");
+    const input = await body(req);
+    if (suggesting) throw new Refused(409, "Plumb is already thinking of a line. Wait for that one first.");
+    suggesting = true;
+    try {
+      const miss = notice(await savedRows(owner, session.shop)).find((m) => m.key === input?.key), before = readChanges(session.shop).filter((c) => c.miss === input?.key);
+      if (!miss || miss.what !== "line") throw new Refused(404, "This no longer comes up often enough. Open the page again.");
+      if (before.some((c) => !c.decided || c.decided === "yes")) throw new Refused(409, "There is already a line for this.");
+      let made: Awaited<ReturnType<typeof suggestLine>>;
+      try { made = await suggestLine(ai, miss, readPlaybook(), session.shop, await shopNames(), before.map((c) => c.line!).filter(Boolean)); }
+      catch (error) { throw new Refused(502, aiError(ai, error)); }
+      if (typeof made === "string") throw new Refused(422, made);
+      keep(made);
+      await owner.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, true, 1)", [session.shop, session.actor, session.role, "playbook_suggest", JSON.stringify({ change: made.id, part: made.part })]);
+      return { ok: true };
+    } finally { suggesting = false; }
   },
 
   // The kept sessions, newest first. ?q= searches the questions and answers.

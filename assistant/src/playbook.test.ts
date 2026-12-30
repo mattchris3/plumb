@@ -25,14 +25,14 @@ test("what may not stand in the playbook is refused", () => {
   no({ was: "- gone" }); no({ after: "- gone" }); no({ line: "- x".padEnd(600, "x") }); no({ part: "tests" as never }); no({ id: "../x" }); no({ aim: { questions: [] } });
   no({ line: "- Say Oak panel 12 first" }, ["Oak Panel 12"]); no({ line: "- Say oak-panel  12 first" }, ["Oak Panel 12"]);
   no({ was: "Top:", line: null }); no({ line: ["- x"] as never });
-  assert.equal(problem(change({ line: "- Keep it flat" }), FILE, ["Flat"]), null);
+  assert.equal(problem(change({ line: "- Keep it flat" }), FILE, ["Toko A", "Flat"]), null);
   assert.equal(problem(change({ was: "- two", line: null }), FILE), null);
 });
 
 test("only a good test of exactly this change makes it ready", () => {
   const book = { talking: "a", nextQuestions: "b" }, c = change({});
   const aim = { id: "q", question: "", before: "", after: "", wrong: [], met_before: false, met_after: true, words_before: 60, words_after: 20 };
-  const good = { print: fingerprint(c, book), broke: [], aim: [aim] } as unknown as Result;
+  const good = { print: fingerprint(c, book), broke: [], questions: 70, aim: [aim] } as unknown as Result;
   assert.equal(verdict(c, null, book), "untested");
   assert.equal(verdict(c, good, book), "ready");
   assert.equal(verdict(change({ line: "- other" }), good, book), "old");
@@ -49,7 +49,7 @@ test("yes writes the line, back takes it out, and the file is as before", () => 
   for (const c of [change({ after: lines[2] }), change({ was: lines[2], line: null }), change({ was: lines[3], line: "- shorter" })]) {
     decide(c, "yes", folder);
     assert.notEqual(readPlaybook(folder).talking, linesOf(before));
-    const kept = readChanges(folder).find((x) => x.id === "x")!;
+    const kept = readChanges(null, folder).find((x) => x.id === "x")!;
     assert.equal(kept.decided, "yes");
     decide(kept, "back", folder);
     assert.equal(readFileSync(join(folder, "talking.md"), "utf8"), before);

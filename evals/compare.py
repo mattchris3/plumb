@@ -19,14 +19,16 @@ from run import HERE, REPO, judge, load_cases, query
 from load import from_env_file
 
 CHANGES = os.path.join(REPO, "assistant", "playbook", "changes")
+OWN = os.path.join(HERE, "private", "changes")      # Plumb's own suggestions, each for one shop
 
 
 def waiting():
     found = []
-    for name in sorted(os.listdir(CHANGES)) if os.path.isdir(CHANGES) else []:
-        if name.endswith(".json"):
-            with open(os.path.join(CHANGES, name), encoding="utf-8") as f:
-                found.append(json.load(f))
+    for folder in (CHANGES, OWN):
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".json"):
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    found.append(json.load(f))
     return [c for c in found if not c.get("decided")]
 
 
@@ -34,7 +36,9 @@ def meets(aim, got):
     """Does this answer do what the change is for? A wrong answer never does, however short it is."""
     short = not aim.get("most_words") or 0 < len(got["answer"].split()) <= aim["most_words"]
     offered = not aim.get("offers") or any(re.search(rf"\b({aim['offers']})\b", o, re.I) for o in got["offers"])
-    return short and offered and not got["wrong"]
+    # Plumb's own note says whether it was whole, but only an answer that looked something up can count.
+    answered = not aim.get("answered") or [x.strip() for x in got["need"].split("|")][1:2] == ["answered"] and any(not l.rstrip().endswith(("(refused)", "(failed)")) for l in got["tool_lines"])
+    return short and offered and answered and not got["wrong"]
 
 
 def middle(tries, good):
@@ -53,17 +57,21 @@ def main():
     url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
     if not url:
         sys.exit("put DATABASE_URL in .env.local")
-    change = next((c for c in waiting() if c["id"] == name), None)
+    change = next((c for c in waiting() if c["id"] == name and c.get("shop", shop) == shop), None)
+    other = next((c for c in waiting() if c["id"] == name), None)
+    if other and not change:
+        sys.exit(f'This one came from the questions of "{other["shop"]}", so try it there: python3 evals/compare.py {name} "{other["shop"]}"')
     if not change:
         sys.exit(f'No change called "{name}" is waiting. Waiting: {", ".join(c["id"] for c in waiting()) or "none"}')
     folder = tempfile.mkdtemp(prefix="plumb-change-")
     atexit.register(shutil.rmtree, folder, True)
-    made = subprocess.run(["npx", "tsx", "src/trychange.ts", name, folder], cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True)
+    made = subprocess.run(["npx", "tsx", "src/trychange.ts", name, folder, shop], cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True)
     if made.returncode:
         sys.exit(made.stderr.strip())
     stamp = json.loads(made.stdout.strip().split("\n")[-1])["print"]
     aim = change["aim"]
-    cases = [c for c in load_cases(shop) if not quick or c["id"] in aim["questions"]]
+    asks = aim.get("ask", [])      # real questions this suggestion came from: nobody wrote their right answer down, so only the aim is measured
+    cases = [c for c in load_cases(shop) if not quick or c["id"] in aim["questions"]] + [{**a, "check": "aim"} for a in asks]
     lost = set(aim["questions"]) - {c["id"] for c in cases}
     if lost:
         sys.exit(f"questions.yaml has no question called {', '.join(sorted(lost))}")
@@ -76,7 +84,7 @@ def main():
         item = (query(url, shop, case["item_sql"]) or [None])[0] if case.get("item_sql") else None
         if case.get("item_sql") and not item:
             expected = []
-        elif case.get("check") == "offer":
+        elif case.get("check") in ("offer", "aim"):
             expected = ["a next question that can be answered"]
         else:
             expected = query(url, shop, case["sql"], item)
@@ -98,11 +106,11 @@ def main():
                 tries.append({**got, "wrong": wrong, "loose": loose})
         right = lambda t: not t["wrong"]
         again()
-        aimed = case["id"] in aim["questions"]
+        aimed = case["id"] in aim["questions"] or case.get("check") == "aim"
         if aimed or right(sides["before"][0]) != right(sides["after"][0]):
             again(); again()
         (was, b), (now, a) = (middle(sides[s], right) for s in ("before", "after"))
-        row = {"id": case["id"], "question": question, "before": b["answer"], "after": a["answer"], "wrong": a["wrong"] or b["wrong"], "was": was, "now": now,
+        row = {"id": case["id"], "question": question, "before": b["answer"], "after": a["answer"], "wrong": a["wrong"] or b["wrong"], "was": was, "now": now, "scored": case.get("check") != "aim",
                "words": [len(b["answer"].split()), len(a["answer"].split())], "loose": [len(b["loose"]), len(a["loose"])]}
         if aimed:
             (met_b, b), (met_a, a) = (middle(sides[s], lambda t: meets(aim, t)) for s in ("before", "after"))
@@ -126,16 +134,20 @@ def main():
     rows = [r for r in rows if r]
     if not rows:
         sys.exit("This shop has nothing to try the change on.")
-    slim = lambda r: {k: r[k] for k in ("id", "question", "before", "after", "wrong")}
     aims = [r["aim"] for r in rows if "aim" in r]
+    asked, rows = [r for r in rows if not r["scored"]], [r for r in rows if r["scored"]]
+    slim = lambda r: {k: r[k] for k in ("id", "question", "before", "after", "wrong")}
+    average = lambda i: round(sum(r["words"][i] for r in rows + asked) / len(rows + asked))
     result = {"id": name, "shop": shop, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "model": ", ".join(sorted(m for m in model if m)) or None,
               "print": stamp, "questions": len(rows), "before": sum(r["was"] for r in rows), "after": sum(r["now"] for r in rows),
-              "broke": [slim(r) for r in rows if r["was"] and not r["now"]], "fixed": [slim(r) for r in rows if r["now"] and not r["was"]],
-              "words": {"before": round(sum(r["words"][0] for r in rows) / len(rows)), "after": round(sum(r["words"][1] for r in rows) / len(rows))},
-              "loose": {"before": sum(r["loose"][0] for r in rows), "after": sum(r["loose"][1] for r in rows)}, "aim": aims, "skipped": skipped}
-    print(f"\nRight before the change: {result['before']} of {len(rows)}. Right with it: {result['after']} of {len(rows)}.")
+              "broke": [slim(r) for r in rows + asked if r["was"] and not r["now"]], "fixed": [slim(r) for r in rows if r["now"] and not r["was"]],
+              "words": {"before": average(0), "after": average(1)},
+              "loose": {"before": sum(r["loose"][0] for r in rows + asked), "after": sum(r["loose"][1] for r in rows + asked)}, "aim": aims, "skipped": skipped}
+    print()
+    if rows:
+        print(f"Test questions right before the change: {result['before']} of {len(rows)}. Right with it: {result['after']} of {len(rows)}.")
     print(f"Average answer: {result['words']['before']} words before, {result['words']['after']} with it.")
-    print(f"Numbers to check by hand: {sum(r['loose'][0] for r in rows)} before, {sum(r['loose'][1] for r in rows)} with it.")
+    print(f"Numbers to check by hand: {result['loose']['before']} before, {result['loose']['after']} with it.")
     for a in aims:
         print(f"What it is for, {a['id']}: {'met' if a['met_before'] else 'not met'} before ({a['words_before']} words), {'met' if a['met_after'] else 'not met'} with it ({a['words_after']} words).")
     if result["broke"]:

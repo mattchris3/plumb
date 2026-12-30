@@ -3,12 +3,14 @@
 // assistant/playbook/changes, is tried on every test question with and without it (evals/compare.py), and goes into the
 // file only when a person says yes on the Accuracy page. Everything else in Plumb is closed to this.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLAYBOOK = join(HERE, "..", "playbook");
+/** Where Plumb's own suggestions wait. They hold a shop's real questions, so git ignores the folder and only that shop's page shows them. */
+export const OWN = join(HERE, "..", "..", "evals", "private", "changes");
 const REPORTS = join(HERE, "..", "..", "evals", "reports");
 /** The adjustable parts. This list is not adjustable. */
 export const PARTS = { talking: "talking.md", nextQuestions: "next-questions.md" } as const;
@@ -33,11 +35,16 @@ export interface Change {
   after?: string;          // a new line goes below this one; without it, at the end
   why: string;
   aim: Aim;
+  shop?: string; miss?: string; times?: number;      // suggested by Plumb (notice.ts): from which shop, for what, how often it had come up
   decided?: "yes" | "no" | "back"; decided_at?: string;      // who decided is in the audit log, not in this public file
 }
 /** What the change is for, in a form code can measure: on these test questions, answers of at most so many words,
  *  or a next question that holds one of these words ("why|kenapa"). Without it, "nothing broke" would pass for "better". */
-export interface Aim { questions: string[]; most_words?: number; offers?: string }
+export interface Aim {
+  questions: string[]; most_words?: number; offers?: string;
+  answered?: boolean;                                              // the owner got what they asked for, after a look-up (needs.ts)
+  ask?: { id: string; question: string; first: string[]; role: string }[];       // real questions of one shop: only in a suggestion, which git ignores
+}
 export interface Try { question: string; before: string; after: string; wrong: string[] }
 export interface Result {
   id: string; shop: string; at: string; model: string | null; print: string;      // print: which change on which text was tried
@@ -47,18 +54,25 @@ export interface Result {
   aim: (Try & { id: string; met_before: boolean; met_after: boolean; words_before: number; words_after: number })[]; skipped: string[];
 }
 
-/** Why a change may not stand in the playbook, or null. names: the shop's own item names and codes, which never belong in a file for every shop. */
+/** Why a change may not stand in the playbook, or null. names: the shop's own name first, then its item names and codes, which never belong in a file for every shop. */
 export function problem(change: Change, file: string, names: string[] = []): string | null {
   if (!/^[a-z0-9-]{1,60}$/.test(change.id ?? "") || !Object.hasOwn(PARTS, change.part)) return "It is not a change to an adjustable part.";
   const { was, line, after, aim } = change, words = (x: unknown) => x === null || x === undefined || typeof x === "string";
   if (![was, line, after, change.why].every(words)) return "Its file is not written the right way.";
-  if (!Array.isArray(aim?.questions) || !aim.questions.length || !aim.most_words && !aim.offers) return "It does not say how to measure that it helps.";
+  if (!Array.isArray(aim?.questions) || !aim.questions.length && !aim.ask?.length || !aim.most_words && !aim.offers && !aim.answered) return "It does not say how to measure that it helps.";
   if (!was && !line || was === line) return "It changes nothing.";
   if (line && (!/^- \S/.test(line) || /[\r\n]/.test(line) || line.length > 500)) return "It has to be one line that starts with a dash.";
+  if (line && /[\p{C}\p{Zl}\p{Zp}]|[^\S ]/u.test(line)) return "It holds characters nobody can see.";
   if (line && /[<>\uFF1C\uFF1E]/.test(line)) return "It touches the forms that the code reads.";
   const flat = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(), text = ` ${flat(line ?? "")} `;
-  const theirs = names.map(flat).filter((n) => /[\s\d]/.test(n) && n.length > 3);      // one plain word, such as "Flat", names no item for sure
+  // A short plain word, such as "Flat", names no item for sure. The shop's own name, first in the list, always counts.
+  const theirs = names.map(flat).filter((n, i) => n.length > 1 && (i === 0 || n.length > 4 || n.length > 3 && /\d/.test(n)));
   if (theirs.some((n) => text.includes(` ${n} `))) return "It names something from this shop, and this file is for every shop.";
+  const said = text.trim().split(" ");
+  for (const a of aim.ask ?? []) {
+    const asked = ` ${flat(a.question)} `;
+    if (said.some((_, i) => i + 4 <= said.length && asked.includes(` ${said.slice(i, i + 4).join(" ")} `)) || asked.trim().includes(" ") && text.includes(asked)) return "It repeats a real question, and this file is public.";
+  }
   const all = linesOf(file).split("\n");
   if (was && !was.startsWith("- ")) return "Only a line with a dash can be changed. The others are headings.";
   if (was && !line && all[0] === was) return "The first line cannot be taken out, only replaced.";
@@ -82,10 +96,13 @@ const AROUND = [join(HERE, "plumb.ts"), join(HERE, "..", "..", "evals", "questio
 export const fingerprint = (change: Change, book: Playbook) =>
   createHash("sha256").update(JSON.stringify([change.part, change.was, change.line, change.after ?? null, change.aim, book.talking, book.nextQuestions, ...AROUND.map((f) => readFileSync(f, "utf8"))])).digest("hex").slice(0, 16);
 
-const fileOf = (id: string, folder = PLAYBOOK) => join(folder, "changes", `${id}.json`);
+const fileOf = (change: Change, folder: string, own: string) => join(change.shop ? own : join(folder, "changes"), `${change.id}.json`);
 export const partFile = (part: Part, folder = PLAYBOOK) => readFileSync(join(folder, PARTS[part]), "utf8");
-export function readChanges(folder = PLAYBOOK): Change[] {
-  const from = join(folder, "changes");
+/** The changes for every shop, and with a shop those Plumb suggested from its questions. Never another shop's. */
+export function readChanges(shop: string | null = null, folder = PLAYBOOK, own = OWN): Change[] {
+  return [...changesIn(join(folder, "changes")).filter((c) => !c.shop), ...(shop ? changesIn(own).filter((c) => c.shop === shop) : [])];
+}
+function changesIn(from: string): Change[] {
   if (!existsSync(from)) return [];
   return readdirSync(from).filter((n) => /^[a-z0-9-]{1,60}\.json$/.test(n)).sort().flatMap((n) => {
     try { const c = JSON.parse(readFileSync(join(from, n), "utf8")) as Change; return c && c.id === n.slice(0, -5) && Object.hasOwn(PARTS, c.part) ? [c] : []; } catch { return []; }
@@ -98,17 +115,21 @@ export function readResult(id: string, shop: string): Result | null {
 
 /** May this change go in now? It needs a test of exactly this, in which no question that was right came out wrong. */
 export function verdict(change: Change, result: Result | null, book: Playbook): "untested" | "old" | "broke" | "no_help" | "ready" {
-  if (!result) return "untested";
+  if (!result?.questions) return "untested";
   if (result.print !== fingerprint(change, book)) return "old";
   if (result.broke.length) return "broke";
-  return result.aim.length && result.aim.every((a) => a.met_after) && result.aim.some((a) => !a.met_before) ? "ready" : "no_help";
+  // It has to gain something, lose nothing it had, and work on at least two in three of the questions it is for.
+  const met = result.aim.filter((a) => a.met_after).length;
+  return result.aim.some((a) => a.met_after && !a.met_before) && !result.aim.some((a) => a.met_before && !a.met_after) && met * 3 >= result.aim.length * 2 ? "ready" : "no_help";
 }
 
 const put = (path: string, text: string) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path); };      // never half a file
 /** Put the person's answer in place. Yes writes the line into the playbook, back takes it out again; the commit stays theirs. */
-export function decide(change: Change, answer: "yes" | "no" | "back", folder = PLAYBOOK) {
+export function decide(change: Change, answer: "yes" | "no" | "back", folder = PLAYBOOK, own = OWN) {
   const file = partFile(change.part, folder), all = file.replace(/\r/g, "").split("\n");
   if (answer === "yes" && change.was && !change.line) change = { ...change, after: all[all.indexOf(change.was) - 1] || undefined };
   if (answer !== "no") put(join(folder, PARTS[change.part]), applied(answer === "yes" ? change : undone(change), file));
-  put(fileOf(change.id, folder), JSON.stringify({ ...change, decided: answer, decided_at: new Date().toISOString() }, null, 2) + "\n");
+  put(fileOf(change, folder, own), JSON.stringify({ ...change, decided: answer, decided_at: new Date().toISOString() }, null, 2) + "\n");
 }
+/** Keep a suggestion of Plumb's own until a person has tested and decided it. */
+export function keep(change: Change, own = OWN) { mkdirSync(own, { recursive: true }); put(fileOf(change, PLAYBOOK, own), JSON.stringify(change, null, 2) + "\n"); }
