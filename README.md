@@ -107,6 +107,10 @@ This is an early version. Everything below runs on made-up data that ships with 
 - The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once
   whether to remember it. Only the owner's tap saves it (`plumb.shop_notes`), it stays with that shop, and it can be
   taken back under What Plumb learned. A word decides which item a question is about. It never changes a figure.
+- What someone sees first (`assistant/src/order.ts`): when they type questions about one subject on three different days in a
+  month, the suggestion for the subject they ask about most moves to the front for them. The page says why, and one tap puts it back. Only this changes without
+  asking: no suggestion is left out, no figure changes, and an answer keeps the usual order. Tapped questions do not count,
+  because those were Plumb's own idea. `PLUMB_ORDER_AFTER=1` moves it after one day, to try it out.
 
 **The interface** (`assistant/src/server.ts`, `assistant/web/`)
 - A small local web server and four plain files: no framework, no build step. A dark dashboard with a

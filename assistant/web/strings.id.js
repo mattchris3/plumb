@@ -49,6 +49,8 @@ export const ID = {
       name: "Yang perlu diperhatikan hari ini",
       title: (stock, sales) => `Yang perlu diperhatikan hari ini, dengan stok per ${stock} dan penjualan sampai ${sales}`,
       seeAll: (n) => `Lihat semua ${n} saran`,
+      subjects: { what_to_buy: "apa yang perlu dibeli", records: "kecocokan catatan stok", sales: "perkembangan penjualan", slow_stock: "barang yang tidak laku" },
+      first: (subject, days) => `Anda bertanya tentang ${subject} pada ${days} hari ${days === "1" ? "" : "berbeda "}belakangan ini, jadi ditaruh paling depan.`, putBack: "Kembalikan",
       to_order: { ask: "Barang apa yang harus saya pesan dulu, dan berapa banyak?", head: (n) => `${n} barang perlu dipesan`,
         detail: (r, qty) => `${r.item_name} paling mendesak: ${Number(r.in_stock) <= 0 ? "stok sudah habis" : `sisa ${qty(r.in_stock, r.unit)}`}, terjual ${say(r.selling_speed)}.`,
         why: (o) => `Pengiriman memakan waktu sekitar ${o.delivery_days} hari, dan barang ini akan habis dalam ${o.running_out_days} hari kalau penjualannya tetap seperti sekarang. Saran jumlah pesanan mencakup masa pengiriman dan masa sesudahnya, dikurangi stok yang ada. Pesanan yang sedang dalam perjalanan belum dihitung, karena Plumb hanya melihat barang yang sudah diterima.`,
@@ -363,6 +365,8 @@ export const ID = {
     filter: { label: "Saringan", type: "Jenis", from: "Dari", to: "Sampai", category: "Kategori", clear: "Hapus saringan", types: { sale: "Penjualan", return: "Retur", purchase: "Pembelian" } },
     notYet: "Belum tercatat",
     learned: {
+      order: "Yang Anda lihat lebih dulu", orderWhy: (enough, days) => `Plumb menghitung pada berapa hari Anda mengetik pertanyaan tentang satu hal. Setelah ${enough} hari ${enough === "1" ? "" : "berbeda "}dalam ${days} hari, yang paling sering Anda tanyakan ditaruh paling depan di saran Anda.`,
+      subject: (s) => s.charAt(0).toUpperCase() + s.slice(1), askedOn: (n) => n === "0" ? "belum ditanyakan lagi" : `ditanyakan pada ${n} hari`, keepUsual: "Biarkan di tempat biasa", letMove: "Boleh pindah ke depan lagi",
       words: "Istilah Anda sendiri", wordsWhy: "Anda yang memberi tahu Plumb artinya. Istilah ini hanya untuk toko Anda.", means: "berarti", forget: "Lupakan",
       renamedTo: (name) => `Barang ini sekarang bernama ${name}, jadi Plumb berhenti memakai istilah itu.`, goneItem: "Barang ini tidak ada lagi di daftar Anda, jadi Plumb berhenti memakai istilah itu.", stillRight: "Artinya masih barang ini",
       tookOut: "Anda menghapus satu file.", removed: (file, what, n) => `${n} baris ${what === "purchases" ? "pembelian" : "penjualan"} dari "${file}" dihapus. Impor lagi file itu untuk mengembalikannya.`,
@@ -676,6 +680,7 @@ const SENTENCES = [
   // when there is no answer
   [/^Ask Plumb declined to answer that question\.$/, () => "Tanya Plumb tidak bisa menjawab pertanyaan itu."],
   [/^Plumb had no answer that time\. Please ask again\.$/, () => "Plumb belum punya jawaban kali ini. Silakan tanya lagi."],
+  [/^Say which subject\.$/, () => "Sebutkan hal yang mana."],
   [/^Only the owner can teach Plumb a word\.$/, () => "Hanya pemilik yang bisa mengajari Plumb istilah baru."],
   [/^Only the owner can take a word back\.$/, () => "Hanya pemilik yang bisa menghapus istilah."],
   [/^Plumb cannot use that word for this item\.$/, () => "Plumb tidak bisa memakai istilah itu untuk barang ini."],

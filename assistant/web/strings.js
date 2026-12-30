@@ -52,6 +52,8 @@ export const EN = {
       name: "To look out for today",
       title: (stock, sales) => `To look out for today, with stock as of ${stock} and sales up to ${sales}`,
       seeAll: (n) => `See all ${n} suggestions`,
+      subjects: { what_to_buy: "what to buy", records: "whether the records add up", sales: "how sales are going", slow_stock: "what does not sell" },
+      first: (subject, days) => `You asked about ${subject} on ${days} ${days === "1" ? "day" : "different days"} lately, so it stands first.`, putBack: "Put it back",
       to_order: { ask: "What should I order first, and how many?", head: (n) => n === 1 ? "1 item to order" : `${n} items to order`,
         detail: (r, qty) => `${r.item_name} is the most pressing: ${Number(r.in_stock) <= 0 ? "already out of stock" : `${qty(r.in_stock, r.unit)} left`}, selling ${r.selling_speed}.`,
         why: (o) => `A delivery takes about ${o.delivery_days} days, and these run out within ${o.running_out_days} days at the speed they sell now. Suggested order covers the delivery and the time after it, minus what is in stock. Orders already on their way are not counted, because Plumb only sees goods received.`,
@@ -381,6 +383,8 @@ export const EN = {
     learned: {
       words: "Your own words", wordsWhy: "You told Plumb what these mean. They stay with your shop.", means: "means", forget: "Forget it",
       renamedTo: (name) => `This item is now called ${name}, so Plumb stopped using the word.`, goneItem: "This item is no longer on your list, so Plumb stopped using the word.", stillRight: "It still means this item",
+      order: "What you see first", orderWhy: (enough, days) => `Plumb counts the days you type a question about a subject. After ${enough} ${enough === "1" ? "day" : "different days"} within ${days} days, the one you ask about most stands first in your suggestions.`,
+      subject: (s) => s.charAt(0).toUpperCase() + s.slice(1), askedOn: (n) => n === "0" ? "not asked lately" : `asked on ${n} ${n === "1" ? "day" : "days"}`, keepUsual: "Keep it in its usual place", letMove: "Let it move to the front again",
       tookOut: "You removed a file.", removed: (file, what, n) => `${n} ${what === "purchases" ? "purchase" : "sales"} lines from "${file}" were removed. Importing that file again brings them back.`,
       latest: "latest", brought: (parts) => `You brought in: ${parts}.`,
       first: "This was the first time Plumb saw your shop.",

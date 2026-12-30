@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { aiError, aiFor } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
 import { ASKED_HOW } from "./needs.js";
+import { askedLately, enoughDays, firstFor, fixedFor, LOOK_BACK_DAYS, SERVES } from "./order.js";
 import { clash, itemsOf, MAX_WORDS, tidyWord } from "./words.js";
 import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
@@ -483,11 +484,32 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   },
 
   // The suggestions: what is worth looking at today. No AI: they come from the same tool the assistant calls
-  // (role-checked, audited), so the boxes and an answer cannot differ. Worked out fresh each time, nothing is stored.
+  // (role-checked, audited), so the figures in the boxes and in an answer cannot differ. Worked out fresh each time,
+  // nothing is stored. The one this person keeps asking about may stand first (order.ts); an answer keeps the usual order.
   "GET /api/briefing": async () => {
     const read = await callTool(session, "todays_suggestions", {});
     if (read.isError) throw new Error(read.text);
-    return { lines: (JSON.parse(read.text) as { kind: string }[]).filter((r) => r.kind === "suggestion") };
+    const lines = (JSON.parse(read.text) as { kind: string; list: string }[]).filter((r) => r.kind === "suggestion");
+    // The order is a nicety: when it cannot be worked out, such as in a database from before, the usual one stands.
+    const first = await Promise.all([askedLately(owner, session.shop, session.actor, session.role), fixedFor(owner, session.shop, session.actor)])
+      .then(([asked, fixed]) => firstFor(lines.map((l) => l.list), asked, fixed)).catch(() => null);
+    return { lines: first ? [...lines.filter((l) => l.list === first.list), ...lines.filter((l) => l.list !== first.list)] : lines, first };
+  },
+
+  // What this person asked about lately and what they put back, for What Plumb learned.
+  "GET /api/order": async () => {
+    const [asked, fixed] = await Promise.all([askedLately(owner, session.shop, session.actor, session.role), fixedFor(owner, session.shop, session.actor)]).catch(() => [[], []] as [[], []]);
+    const served = new Set(Object.values(SERVES));
+    return { asked: asked.filter((a) => served.has(a.need)), fixed, enough: enoughDays(), look_back: LOOK_BACK_DAYS };
+  },
+  // Put a subject back in its usual place, or let Plumb move it again. It counts for the person who asks, nobody else.
+  "POST /api/order": async (req) => {
+    const input = await body(req), need = String(input?.need ?? ""), usual = input?.usual ?? true;
+    if (!Object.values(SERVES).includes(need) || typeof usual !== "boolean") throw new Refused(400, "Say which subject.");
+    await owner.query(usual ? "insert into plumb.usual_order (shop, actor, need) values ($1, $2, $3) on conflict do nothing"
+      : "delete from plumb.usual_order where shop = $1 and actor = $2 and need = $3", [session.shop, session.actor, need]);
+    await owner.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, true, 1)", [session.shop, session.actor, session.role, usual ? "order_put_back" : "order_let_move", JSON.stringify({ need })]);
+    return { ok: true };
   },
 
   // One question. The answer goes back at once; the checks and the auditor finish afterwards.

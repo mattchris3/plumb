@@ -370,6 +370,9 @@ body.itemOpen #page { padding-right: 484px; }
 .brief button:hover { border-color: var(--accent); }
 .brief .waiting { min-height: 118px; }
 .brief .asks { margin-top: auto; padding-top: 6px; color: var(--accent); }
+.brief .whyFirst button, .whyFirst button { all: unset; cursor: pointer; font-size: inherit; color: var(--white); text-decoration: underline; text-underline-offset: 3px; }
+.brief .whyFirst button:focus-visible, .whyFirst button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.whyFirst { margin: 0; font-size: 13px; line-height: 1.5; }
 .brief .seeAll { align-self: center; text-decoration: none; padding: 8px 12px; font-size: 13px; color: var(--gray-400); }
 .brief .seeAll:hover { color: var(--white); }
 

@@ -127,6 +127,18 @@ create table if not exists plumb.shop_notes (
 create unique index if not exists shop_notes_one_meaning on plumb.shop_notes (shop, kind, lower(said)) where ended_at is null;
 alter table plumb.shop_notes enable row level security;
 
+-- Plumb moves a suggestion to the front for someone who keeps asking about it (assistant/src/order.ts). A line here means
+-- that person put it back, so that subject keeps its usual place for them. Letting Plumb move it again removes the line;
+-- both are in the audit log.
+create table if not exists plumb.usual_order (
+  shop   text not null,
+  actor  text not null,
+  need   text not null check (need ~ '^[a-z_]{1,20}$'),
+  at     timestamptz not null default now(),
+  primary key (shop, actor, need)
+);
+alter table plumb.usual_order enable row level security;
+
 -- The conversations a person chose to keep, shown on the Sessions page. The questions and answers themselves
 -- stay in plumb.answers; taking a session off the list deletes nothing there.
 create table if not exists plumb.sessions (

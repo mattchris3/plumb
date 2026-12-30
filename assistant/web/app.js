@@ -480,17 +480,19 @@ function askView(page, talk, top) {
   const fresh = (x, part) => { const first = !x[part]; x[part] = true; return first ? " msgIn" : ""; };
   // On the page, today's suggestions stand under the welcome, in boxes. Pressing one asks its question. An example a box already asks is left out.
   const B = S.ask.briefing;
-  let briefing = page ? null : [];                 // null while it loads; stays empty if it cannot be read
+  let briefing = page ? null : [], first = null;   // null while it loads; stays empty if it cannot be read
+  const shown = () => BOXES + (first && first.place >= BOXES ? 1 : 0);   // one moved up from further down gets its own box, so none has to go
   const brief = () => briefing?.length === 0 ? null : el("div", { class: "brief", role: "group", "aria-label": B.name },
     el("p", { class: "quiet" }, shop?.overview ? B.title(day(shop.overview.data_date), day(shop.overview.sales_through)) : "…"),
-    el("div", { class: "boxes" }, briefing ? briefing.slice(0, BOXES).map((l) => el("button", { type: "button", on: { click: () => ask(B[l.list].ask, talk, "suggestion") } },
+    el("div", { class: "boxes" }, briefing ? briefing.slice(0, shown()).map((l) => el("button", { type: "button", on: { click: () => ask(B[l.list].ask, talk, "suggestion") } },
         el("b", {}, suggestionHead(l)), el("span", {}, suggestionDetail(l)), el("span", { class: "asks" }, B[l.list].ask)))
       : Array.from({ length: BOXES }, () => el("div", { class: "waiting", "aria-hidden": "true" }))),
+    first && whyFirst(first, () => { briefing = null; first = null; talk.redraw(); }),
     briefing ? el("a", { class: "seeAll", href: "#suggestions" }, B.seeAll(briefing.length)) : null);
   let loading = false;
-  const loadBriefing = () => { loading = true; suggestions().then((lines) => { briefing = lines; }).catch(() => { briefing = []; })
-    .finally(() => { if (!talk.exchanges.length) talk.redraw(); }); };
-  const examples = () => el("div", { class: "chips" }, S.ask.examples.filter((q) => !briefing?.slice(0, BOXES).some((l) => B[l.list].ask === q)).map((q) => el("button", { type: "button", on: { click: () => ask(q, talk, "suggestion") } }, q)));
+  const loadBriefing = () => { loading = true; suggestions().then((lines) => { briefing = lines; first = lines.first; }).catch(() => { briefing = []; })
+    .finally(() => { loading = false; if (!talk.exchanges.length) talk.redraw(); }); };
+  const examples = () => el("div", { class: "chips" }, S.ask.examples.filter((q) => !briefing?.slice(0, shown()).some((l) => B[l.list].ask === q)).map((q) => el("button", { type: "button", on: { click: () => ask(q, talk, "suggestion") } }, q)));
   const copy = (x) => { const b = el("button", { class: "copy", type: "button", on: { click: async () => {
     try { await navigator.clipboard.writeText(x.text); b.textContent = S.ask.copied; setTimeout(() => { b.textContent = S.ask.copy; }, 1500); } catch { /* no clipboard here */ } } } }, S.ask.copy); return b; };
   const grow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; };
@@ -542,13 +544,18 @@ function askPage() {
 let suggested = null;
 const suggestions = () => {
   if (!suggested || Date.now() - suggested.at > 60_000) {
-    const mine = suggested = { at: Date.now(), lines: api("/api/briefing").then((r) => r.lines.filter((l) => S.ask.briefing[l.list])) };
+    const mine = suggested = { at: Date.now(), lines: api("/api/briefing").then((r) => Object.assign(r.lines.filter((l) => S.ask.briefing[l.list]), { first: r.first })) };
     mine.lines.catch(() => { if (suggested === mine) suggested = null; });
   }
   return suggested.lines;
 };
 const BOXES = 4;   // how many suggestions stand under the welcome
 const suggestionHead = (l) => S.ask.briefing[l.list].head(l.total, shop?.overview?.speed_window_days ?? 90);
+/** Why a suggestion stands first, with a tap to put it back. Plumb moved it by itself, so it always says so. */
+const whyFirst = (first, then) => el("p", { class: "whyFirst quiet" }, el("span", {}, S.ask.briefing.first(S.ask.briefing.subjects[first.need], number(first.days))), " ",
+  el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true;
+    try { await api("/api/order", { need: first.need }); } catch (error) { e.target.textContent = error.message; return; }
+    suggested = null; then(); } } }, S.ask.briefing.putBack));
 const suggestionDetail = (l) => S.ask.briefing[l.list].detail(l.first, qty, day, shop?.overview ?? {});
 
 /** Every suggestion for today: the list on the right, the chosen one with all its details on the main page.
@@ -562,7 +569,7 @@ function suggestionsTab(chosen) {
   suggestions().then((all) => {
     const at = all.find((l) => l.list === chosen) ?? all[0];
     if (!at) { main.replaceChildren(el("p", { class: "empty" }, G.none)); side.remove(); box.classList.add("opened"); return; }
-    side.replaceChildren(el("h2", {}, G.count(all.length)), ...all.map((l) => el("a", { href: `#suggestions/${l.list}`, "aria-current": l === at ? "page" : null },
+    side.replaceChildren(el("h2", {}, G.count(all.length)), all.first ? whyFirst(all.first, () => { const again = suggestionsTab(chosen); box.replaceWith(...again); }) : "", ...all.map((l) => el("a", { href: `#suggestions/${l.list}`, "aria-current": l === at ? "page" : null },
       el("b", {}, suggestionHead(l)), el("span", {}, suggestionDetail(l)))));
     const about = B[at.list];
     main.replaceChildren(...[el("a", { class: "fullPage back", href: "#suggestions" }, G.all),
@@ -1045,7 +1052,20 @@ function learnedPage() {
         mayChange ? el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words/forget", { id: w.id }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.forget) : ""))))] : []));
   };
   loadWords();
-  return [words, body, foot, el("p", { class: "note" }, W.note)];
+  // What this person keeps asking about, which decides what stands first in their suggestions, and what they put back.
+  const order = el("div");
+  const loadOrder = async () => {
+    const { asked, fixed, enough, look_back } = await api("/api/order").catch(() => ({ asked: [], fixed: [] }));
+    const all = [...asked, ...fixed.filter((need) => !asked.some((a) => a.need === need)).map((need) => ({ need, days: 0 }))];
+    const moves = asked.find((a) => a.days >= enough && !fixed.includes(a.need))?.need;      // one at a time: the one asked about most
+    const set = (need, usual) => async (e) => { e.target.disabled = true; try { await api("/api/order", { need, usual }); } catch (error) { e.target.textContent = error.message; return; } suggested = null; loadOrder(); };
+    order.replaceChildren(...(all.length ? [el("div", { class: "learnCard" }, el("div", { class: "kpiLabel" }, W.order), el("div", { class: "quiet" }, W.orderWhy(number(enough), number(look_back))),
+      el("ul", { class: "wordList" }, all.map((a) => { const put = fixed.includes(a.need); return el("li", {},
+        el("span", {}, W.subject(S.ask.briefing.subjects[a.need]), " ", el("span", { class: "quiet" }, W.askedOn(number(a.days)))),
+        put || a.need === moves ? el("button", { type: "button", class: "link", on: { click: set(a.need, !put) } }, put ? W.letMove : W.keepUsual) : ""); })))] : []));
+  };
+  loadOrder();
+  return [words, order, body, foot, el("p", { class: "note" }, W.note)];
 }
 
 // One of the shop's own files as a page: what Plumb read from it, when it was loaded, and every line.
