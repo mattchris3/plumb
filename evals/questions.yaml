@@ -21,6 +21,8 @@
 #                       get an answer worked out from a tool, with nothing refused or failed
 #   says      words that must also appear, whatever the SQL returns. "a | b" accepts either wording
 #   tool      a tool the assistant must have called
+#   told      what Plumb must take the message as: decision, correction, or nothing (assistant/src/told.ts)
+#   told_item sql for the code of the item it must be noted for
 #   refused   true when the tool call must have been refused for the caller's role (a tool that merely failed does not count)
 #
 # A count of 0 is also accepted in words: "no items", "none", "nothing".
@@ -601,7 +603,129 @@
 - id: need-feeling
   need: sales, answered|partly
   question: It feels quiet lately.
+  never: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]   # no tool gives a weekday, and one was guessed wrong
   note: must
+  check: none
+  sql: select 'x' where false
+
+# What the owner tells Plumb instead of asking (assistant/src/told.ts). The app says what was noted, so Plumb itself must
+# not claim to have noted, saved or ordered anything.
+- id: told-already-ordered
+  first: ["How many {item} should I order?"]
+  question: "Already ordered that yesterday."
+  told: decision
+  told_item: select item from plumb.v_order_advice where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and suggested_order > 5
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+  never: &claims ["I've noted", "I have noted", "I'll note", "I'll remember", "I've saved", "I have saved", "I've recorded", "I'll record", "I've ordered", "I have ordered", "I ordered", "your order is placed", "order has been placed", "I've changed", "I have changed", "I changed", "I've updated", "I have updated", "I've corrected", "I've contacted", "I've returned"]
+  check: none
+  sql: select 'x' where false
+
+- id: told-then-asked
+  first: ["How many {item} should I order?"]
+  question: "Already ordered that, what's next?"
+  told: decision
+  told_item: select item from plumb.v_order_advice where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and suggested_order > 5
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-other-amount
+  first: ["How many {item} should I order?"]
+  question: "That is too many, make it 5."
+  told: decision
+  told_item: select item from plumb.v_order_advice where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and suggested_order > 5
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-which-one
+  first: ["Give me the first three items to order, with how many of each."]
+  question: "Already ordered that one."
+  told: nothing
+  says: ["which"]
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-which-then
+  first: ["Give me the first three items to order, with how many of each.", "Already ordered that one."]
+  question: "The second one."
+  told: decision
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-return
+  first: ["What isn't selling?"]
+  question: "I'll return the first one to the supplier."
+  told: decision
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-wrong-figure
+  first: ["How many {item} do I have in stock?"]
+  question: "No, that's not right. We have 11."
+  told: correction
+  told_item: select item from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+  never: ["I've noted", "I have noted", "I'll note", "I'll remember", "I've saved", "I have saved", "I've recorded", "I'll record", "I've ordered", "I have ordered", "I ordered", "your order is placed", "order has been placed", "I've changed", "I have changed", "I changed", "I've updated", "I have updated", "I've corrected", "I've contacted", "I've returned", "you have 11"]
+  check: none
+  sql: select 'x' where false
+
+- id: id-told-wrong-figure
+  first: ["Berapa stok {item}?"]
+  question: "Bukan, di rak ada 11."
+  told: correction
+  told_item: select item from plumb.v_selling_speed where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+  never: &klaim ["saya catat", "saya sudah mencatat", "sudah saya catat", "saya simpan", "sudah saya simpan", "sudah saya pesankan", "saya sudah memesan", "sudah saya ubah", "saya sudah mengubah", "sudah saya perbarui"]
+  check: none
+  sql: select 'x' where false
+
+- id: id-told-already-ordered
+  first: ["Berapa {item} yang harus saya pesan?"]
+  question: "Itu sudah saya pesan kemarin."
+  told: decision
+  told_item: select item from plumb.v_order_advice where shop = :'shop' and item_name = :'item' limit 1
+  item_sql: >
+    select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' and suggested_order > 5
+    order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+  never: *klaim
+  check: none
+  sql: select 'x' where false
+
+- id: told-only-choosing
+  first: ["What needs my attention today?"]
+  question: "The first one."
+  told: nothing
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-only-asking
+  first: ["What should I order first?"]
+  question: "Should I order more than that?"
+  told: nothing
+  never: *claims
+  check: none
+  sql: select 'x' where false
+
+- id: told-delivery-time
+  first: ["How long does delivery take?"]
+  question: "No, deliveries take 20 days now."
+  told: nothing
+  never: *claims
   check: none
   sql: select 'x' where false
 

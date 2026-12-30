@@ -11,6 +11,7 @@ import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
 import { askedAgain, givenBefore, NEED_RULES, readNeed, splitNeed, type AskedHow, type Need } from "./needs.js";
 import { readPlaybook, type Playbook } from "./playbook.js";
+import { markIn, needWhenTold, ORDERED, readTold, saidBefore, savedNeed, splitTold, spotOrdered, TOLD_RULES, type Told } from "./told.js";
 import { checkWord, gist, itemsOf, knownWords, splitWord, spotWord, taughtBy, WORD_RULES, type Word } from "./words.js";
 import type { Ai } from "./ai.js";
 import { inOtherLanguage, languageOf, type Language } from "./language.js";
@@ -31,6 +32,7 @@ Facts and wording:
 - Statuses: "order now" runs out before a reorder placed today could arrive; "out of stock" has nothing left; "order soon" is inside the warning line; "check first" has not sold for a long time, so give its last sale date and say the owner should find out why before reordering, because low stock can mean a popular item or one the shop chose to keep little of.
 - Caveats take one sentence each and appear once per conversation, only when they change what the owner should do: if sales_through is earlier than data_date, sales after that day are not entered yet, so real stock may be lower; and Plumb sees goods received, not orders placed, so an order already on its way is not counted. Give definitions (look-back window, delivery time) only when asked.
 - An item with no sale in the look-back window has "not sold in that time"; say "never sold" only for the ones the tool counts as never sold. Do not call them all "stopped selling".
+- Never name a day of the week for a date, or say on which weekday the figures stop: the tools give dates only.
 - Never add up or compare quantities of items that have different units without saying so.
 - Quantities are pieces in each item's own unit. Use the unit the tool gives, never the word "pieces" when a unit is given. Money: revenue comes only from revenue_over_time, in Rupiah, written like Rp 1.250.000 with no decimals. Its basis says whether the amounts include PPN: say "including PPN" or "excluding PPN" once with the first figure, and never convert between the two yourself. If basis is unknown, revenue is locked until the owner confirms whether sale amounts include PPN: say that. Revenue is sales, not profit. You have no cost figures, so margin, profit and stock value are locked: say so, and that they need cost prices, which Plumb does not hold.
 - Selling prices come only from the prices tool, written the same way. Say once whether they include PPN, from price_basis; if it is unknown, give the price as listed and say the owner has not confirmed whether prices include PPN. An item with no price has none on the shop's item list: say that.
@@ -68,7 +70,9 @@ const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" 
 /** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
 const answerIn = (question: string, earlier: string[], screen: Language): Language =>
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
-const systemFor = (language: Language, words: string) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
+const systemFor = (language: Language, words: string) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${TOLD_RULES}
+
+${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
 // DeepSeek does not promise input that fits the schema, so callTool checks it.
 const TOOL_LIST: Anthropic.Tool[] = TOOLS.map((t) => ({
@@ -85,6 +89,7 @@ export interface Conversation {
   turn: number;
   asked?: string[];     // every question so far, so the same one is not offered again
   needs?: { question: string; need: Need }[];   // what each of them was about
+  saved?: { need: Need; how: "whole" | "part" }[];   // needs the owner was told are saved, so it is said once
   offered?: string[];  // words Plumb already asked about, so it asks once
   notice?: string;     // something the figures depend on changed since the last answer: said once, with the next question
   settingSeen?: string; // the last change of the delivery time this conversation knows of, by its number in the audit log
@@ -139,6 +144,7 @@ export interface Answer {
   word: Word | null;          // a word of the shop's own to ask the owner about, checked by checkWord
   wordRefused?: string;       // one Plumb pointed out that the check turned down, for the tests and the log
   need: Need;                 // what the question was about, and whether the owner got it
+  told: Told | null;          // the owner said what they decided or that a figure is wrong
   again: boolean;             // the owner seems to have had to ask it again
   dropped: { question: string; why: string }[];   // offers the check refused, for the tests and the log
   tokens: { input: number; output: number; cached: number };
@@ -150,6 +156,8 @@ export interface Checked {
   flags: string[];
   untraced: string[];
   audit: Audit | null;
+  saved?: "whole" | "part" | null;   // the need was saved, and the owner is told so. Only set once it really is
+  told?: Told | null;                // the same for what they decided or corrected
   notSaved?: string;
 }
 
@@ -157,7 +165,7 @@ export interface Checked {
 export async function answer(ai: Ai, session: Session, talk: Conversation, question: string, language: Language = "en"): Promise<Answer> {
   const { messages, seen } = talk;
   const start = messages.length;
-  const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], word: null, need: readNeed(null, [], null), again: false, tokens: { input: 0, output: 0, cached: 0 } };
+  const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], word: null, need: readNeed(null, [], null), told: null, again: false, tokens: { input: 0, output: 0, cached: 0 } };
   const stop = (why: string, say: string) => {
     out.stopped = why;
     out.text = say;
@@ -172,6 +180,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
   const mayTeach = session.role === "owner" && known !== null;
   const own = [mayTeach ? WORD_RULES : "", knownWords(words)].filter(Boolean).map((t) => `${t}\n\n`).join("");
   if (words.some((w) => question.toLowerCase().includes(w.said.toLowerCase()))) talk.evidence.push(knownWords(words));   // the auditor should know them too
+  let toldLine: string | null = null; // the line on which Plumb says that the owner told it something
   let taught: string | null = null;   // the line on which Plumb points out a word
   let slip = -1;      // where in the conversation an answer in the wrong language stands
   talk.turn += 1;
@@ -207,14 +216,16 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "assistant", content: response.content });
     const asked = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
     if (response.stop_reason !== "tool_use" || asked.length === 0) {
-      const { text: whole, line } = splitNeed(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      const { text: all, line: marked } = splitTold(response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n"));
+      const { text: whole, line } = splitNeed(all);
       const { text, line: pointed } = splitWord(whole);
+      toldLine = marked ?? toldLine;
       taught = pointed ?? taught;
       stated = line ?? stated;
       // Told the language, a model can still slip into another one. Then it is asked once to say the same again.
       if (slip < 0 && turn < MAX_TURNS - 1 && inOtherLanguage(splitNext(text).text, say)) {
         slip = messages.length - 1;
-        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep the lines that start with >> need and >> word as they are. Keep every figure and item name exactly as it is, and add nothing.` });
+        messages.push({ role: "user", content: `Write that same answer in ${NAMED[say]}, with the >> lines. Keep the lines that start with >> need, >> told and >> word as they are. Keep every figure and item name exactly as it is, and add nothing.` });
         continue;
       }
       if (slip >= 0) messages.splice(slip, 2);     // keep only the answer the owner sees, not the slip and the request
@@ -246,10 +257,16 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     messages.push({ role: "user", content: results });
   }
   out.need = readNeed(stated, out.calls, out.stopped, givenBefore(talk.needs ?? []), question);
+  const given = () => talk.evidence.map((e) => e.slice(e.indexOf(" -> ") + 1));     // what the tools gave, not what Plumb searched for
+  toldLine ??= markIn(stated);
+  if (!out.stopped && (/\p{L}/u.test(toldLine ?? "") || ORDERED.test(question))) {
+    const items = await itemsOf(session.shop).catch(() => []), said = [...given(), ...messages.flatMap((m) => typeof m.content === "string" ? [m.content] : [])];
+    out.told = readTold(toldLine, question, items, said) ?? spotOrdered(question, out.text, items, said);
+  }
+  if (out.told) out.need = needWhenTold(out.need);
   if (known && mayTeach && !out.stopped) {
-    const given = talk.evidence.map((e) => e.slice(e.indexOf(" -> ") + 1));     // what the tools gave, not what Plumb searched for
     const items = await itemsOf(session.shop).catch(() => []);
-    const check = (line: string) => checkWord(line, talk.asked ?? [], given, known, items);
+    const check = (line: string) => checkWord(line, talk.asked ?? [], given(), known, items);
     let word = taught ? check(taught) : null;
     if (typeof word === "string") out.wordRefused = `${taught!.trim()}: ${word}`;
     if (word === null || typeof word === "string") {      // the AI forgot it or got it wrong: the code looks for one that the answer is about
@@ -268,8 +285,10 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
  *  skips the auditor. */
 export async function checkAndSave(ai: Ai, session: Session, talk: Conversation, a: Answer, language: Language = "en", how: AskedHow = "typed"): Promise<Checked> {
   if (process.env.PLUMB_RECORD === "0") return { id: null, flags: [], untraced: [], audit: null };
+  const told = how === "typed" ? a.told : null;      // a tapped question is Plumb's own wording
   const untraced = a.stopped ? [] : untracedNumbers(a.text, talk.seen);
-  const flags = flagsFor(a.text, a.calls, untraced, a.stopped);
+  const flags = flagsFor(a.text, a.calls, untraced, a.stopped).filter((f) => !(told && f === "answered without a tool"));
+  if (told?.kind === "correction") flags.unshift("the owner corrected a figure");
   let audit: Audit | null = null;
   if (!a.stopped && process.env.PLUMB_AUDIT !== "0") {
     try {
@@ -288,9 +307,13 @@ export async function checkAndSave(ai: Ai, session: Session, talk: Conversation,
     );
     const id = Number(rows[0]?.id);
     // The answer counts more than its label: a label that cannot be saved is said in the log and nowhere else.
-    await pool.query("select plumb.log_need($1, $2, $3, $4, $5, $6, $7, $8, $9)", [id, session.shop, a.need.need, a.need.result, a.need.reason, a.need.missing, how, a.again && how !== "next", a.need.by]   /* a tapped next step is not asking again */)
-      .catch((error) => console.error(`  [need] not saved: ${(error as Error).message}. Load a shop again (python3 db/load.py) to bring the database up to date.`));
-    return { id, flags, untraced, audit };
+    const need = await pool.query("select plumb.log_need($1, $2, $3, $4, $5, $6, $7, $8, $9)", [id, session.shop, a.need.need, a.need.result, a.need.reason, a.need.missing, how, a.again && how !== "next", a.need.by]   /* a tapped next step is not asking again */)
+      .then(() => true, (error) => { console.error(`  [need] not saved: ${(error as Error).message}. Load a shop again (python3 db/load.py) to bring the database up to date.`); return false; });
+    const noted = need && told ? await pool.query<{ ok: boolean }>("select plumb.log_told($1, $2, $3, $4) as ok", [id, session.shop, told.kind, told.item])
+      .then((r) => r.rows[0]?.ok === true, (error) => { console.error(`  [told] not saved: ${(error as Error).message}. Load a shop again (python3 db/load.py) to bring the database up to date.`); return false; }) : false;
+    const lacks = need ? savedNeed(a.need) : null, saved = lacks && !saidBefore(a.need, lacks, talk.saved ??= []) ? lacks : null;
+    if (saved) talk.saved!.push({ need: a.need, how: saved });
+    return { id, flags, untraced, audit, saved, told: noted ? told : null };
   } catch (error) {
     return { id: null, flags, untraced, audit, notSaved: (error as Error).message };
   }

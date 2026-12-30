@@ -100,6 +100,9 @@ export const ID = {
     notSupported: "Pemeriksa Plumb tidak dapat memastikan bagian ini:",
     cannotTell: "Pemeriksa Plumb tidak dapat memastikan jawaban ini. Gunakan dengan hati-hati.",
     notChecked: "Jawaban ini belum dicek.",
+    savedNeed: { whole: "Disimpan sebagai kebutuhan Anda, supaya nanti bisa ditambahkan ke Plumb.", part: "Plumb hanya bisa menjawab sebagian. Sisanya disimpan sebagai kebutuhan Anda." },
+    told: (kind, item) => kind === "decision" ? `Keputusan Anda dicatat${item ? ` untuk ${item}` : ""}. Plumb tidak memesan atau mengubah apa pun.`
+      : `Koreksi Anda dicatat${item ? ` untuk ${item}` : ""}. Angkanya tetap sama sampai Anda mengimpor file baru.`,
     wasItRight: "Apakah ini benar?",
     right: "Benar",
     wrong: "Salah",
@@ -609,7 +612,7 @@ export const WORDS = {
   "order now": "pesan sekarang", "out of stock": "stok habis", "order soon": "segera pesan", "check first": "cek dulu", fine: "aman", "enough for now": "masih cukup",
   "does not add up": "tidak cocok", "not on the stock list": "tidak ada di daftar stok", "adds up after a manual adjustment": "cocok setelah penyesuaian manual", "adds up": "cocok",
   sale: "penjualan", return: "retur", purchase: "pembelian", store: "toko", "No category": "Tanpa kategori", "not recorded": "belum tercatat",
-  "number not from a tool": "ada angka yang tidak dari sumber", "a tool failed": "satu sumber gagal dibaca", "answered without a tool": "dijawab tanpa melihat data", "over 120 words": "lebih dari 120 kata",
+  "number not from a tool": "ada angka yang tidak dari sumber", "a tool failed": "satu sumber gagal dibaca", "answered without a tool": "dijawab tanpa melihat data", "the owner corrected a figure": "pemilik mengoreksi angka", "over 120 words": "lebih dari 120 kata",
   "auditor did not run": "pemeriksa tidak berjalan", "auditor: not supported": "pemeriksa: tidak didukung data", "auditor: cannot tell": "pemeriksa: tidak bisa dipastikan",
 };
 

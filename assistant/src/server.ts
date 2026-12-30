@@ -810,7 +810,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const found = checks.get(url.searchParams.get("token") ?? "");
     if (!found) throw new Refused(404, "No such answer.");
     if (found === "pending") return { ready: false };
-    return { ready: true, id: found.id, flags: found.flags, verdict: found.audit?.verdict ?? null, problems: found.audit?.problems ?? [] };
+    return { ready: true, id: found.id, flags: found.flags, verdict: found.audit?.verdict ?? null, problems: found.audit?.problems ?? [], saved: found.saved ?? null, told: found.told ?? null };
   },
 
   "POST /api/judge": async (req) => {

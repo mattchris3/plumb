@@ -325,8 +325,12 @@ function afterAnswer(x) {
   const box = el("div", { class: "after" });
   const draw = () => {
     const c = x.checked;
-    const lines = [sourceLine(x)];
+    // Told something and nothing looked up: with nothing wrong either, there is nothing to say about sources and checks.
+    const plain = c?.told && !x.tools.length && (c.verdict ?? "supported") === "supported" && !c.flags?.includes("number not from a tool");
+    const kept = [c?.told ? S.ask.told(c.told.kind, c.told.item_name) : null, c?.saved ? S.ask.savedNeed[c.saved] : null].filter(Boolean);
+    const lines = [...kept.map((k) => el("p", { class: "kept" }, k)), ...(plain ? [] : [sourceLine(x)])];
     if (!c) lines.push(el("p", {}, S.ask.checking));
+    else if (plain) { /* only the note */ }
     else if (c.verdict === "supported") lines.push(el("p", {}, S.ask.supported));
     else if (c.verdict === "not supported") {
       lines.push(el("p", { class: "act" }, S.ask.notSupported));

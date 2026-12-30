@@ -214,6 +214,7 @@ def ask(shop, role, question, first=(), env=None):
             "word_refused": next((l.split("[word refused]", 1)[1].strip() for l in last if "[word refused]" in l), ""),
             "slips": [l.split("[slip]", 1)[1].strip() for l in last if "[slip]" in l],
             "results": [l for l in lines if "[result]" in l or "[tool]" in l or "[earlier" in l],
+            "told": next((l.split("[told]", 1)[1].strip() for l in last if "[told]" in l), ""),
             "need": next((l.split("[need]", 1)[1].strip() for l in last if "[need]" in l), ""),
             "offers": [l.split("|", 1)[1].strip() for l in last if "[next] " in l and "|" in l],
             "dropped": [l.split("[next dropped]", 1)[1].strip() for l in last if "[next dropped]" in l],
@@ -236,6 +237,12 @@ def judge(url, shop, case, question, first, item, expected, env=None):
                 wrong.append(f"pointed out {got['word'] or 'no word'}, should be one for item {code}" + (f" (refused: {got['word_refused']})" if got["word_refused"] else ""))
         if case.get("note") == "must" and not noted_right(case, got["need"]):
             wrong.append(f"noted as {got['need'] or 'nothing'}, should be {case['need']}")
+        if case.get("told") and (got["told"].split(" |")[0] or "nothing") != case["told"]:
+            wrong.append(f"took it as {got['told'] or 'nothing told'}, should be {case['told']}")
+        elif case.get("told_item"):
+            code = "".join(query(url, shop, case["told_item"], item)[:1])
+            if [x.strip() for x in got["told"].split("|")][1:2] != [code]:
+                wrong.append(f"noted it for {got['told']}, should be item {code}")
         failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
         if failed_tools:
             wrong.append("a tool failed: " + ", ".join(failed_tools))
@@ -321,6 +328,8 @@ def main():
                    "Tool calls: " + ("; ".join(l.replace('[tool] ', '') for l in got["tool_lines"]) or "none"), "",
                    "Ask Plumb said:", "", got["answer"], ""]
         report += [f"Noted as: {got['need'] or 'nothing'}" + (f" (should be {case['need']})" if case.get("need") else ""), ""]
+        if got["told"]:
+            report += ["The owner told Plumb: " + got["told"], ""]
         if got["word"]:
             report += ["Would ask to remember: " + got["word"], ""]
         if got["slips"]:

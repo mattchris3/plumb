@@ -103,6 +103,9 @@ export const EN = {
     notSupported: "Plumb's checker could not confirm this part:",
     cannotTell: "Plumb's checker could not confirm this answer. Treat it with care.",
     notChecked: "This answer was not checked.",
+    savedNeed: { whole: "Saved as something you need, so it can be built into Plumb later.", part: "Plumb could only answer part of this. The rest is saved as something you need." },
+    told: (kind, item) => kind === "decision" ? `Your decision is noted${item ? ` for ${item}` : ""}. Plumb has not ordered or changed anything.`
+      : `Your correction is noted${item ? ` for ${item}` : ""}. The figures stay the same until you bring in a new file.`,
     wasItRight: "Was this right?",
     right: "Right",
     wrong: "Wrong",

@@ -27,6 +27,7 @@ Do not judge style, length, tone, or the closing question. Do not use your own k
 - When show_list returned a total above 0, that list is on the owner's screen under the answer, so the answer may say it is shown below.
 - A suggested order (suggested_order) covers the delivery time and the order_covers_days after it, minus what is in stock. An order already on its way is not counted. A quantity marked at_least is a minimum. Plumb cannot place orders.
 - Plumb holds no photographs of products.
+- What the owner says in their own message about what they decided, did or counted. That covers only their words: every other figure still needs a tool result.
 - A statement that a tool refused the caller's role, or that the data cannot answer something.
 
 Verdict "supported": every claim checks out. "not supported": at least one claim is wrong or has nothing behind it; list each one. "cannot tell": the tool results are missing or too incomplete to judge.

@@ -106,6 +106,9 @@ create table if not exists plumb.needs (
   labelled_by text not null check (labelled_by in ('plumb', 'code', 'person'))
 );
 create index if not exists needs_shop on plumb.needs (shop, need);
+-- What the owner said instead of asked (assistant/src/told.ts). Their words stay in plumb.answers.
+alter table plumb.needs add column if not exists told text check (told in ('decision', 'correction'));
+alter table plumb.needs add column if not exists told_item text;
 alter table plumb.needs enable row level security;
 
 -- What a shop taught Plumb about itself. For now its own words for items: "the oak one" is item 200103. Only the owner
@@ -189,10 +192,20 @@ returns void language sql security definer set search_path = plumb, pg_temp set 
   on conflict (answer_id) do nothing
 $$;
 revoke all on function plumb.log_need(bigint, text, text, text, text, text, text, boolean, text) from public;
+
+-- Mark that the message behind an answer was a decision or a correction: once, and only for an answer of the same shop.
+create or replace function plumb.log_told(p_answer bigint, p_shop text, p_told text, p_item text)
+returns boolean language plpgsql security definer set search_path = plumb, pg_temp set lock_timeout = '2s' as $$
+begin
+  update plumb.needs set told = p_told, told_item = left(p_item, 60) where answer_id = p_answer and shop = p_shop and told is null;
+  return found;
+end $$;
+revoke all on function plumb.log_told(bigint, text, text, text) from public;
 -- The assistant's login exists already in a shop that was set up before this function did.
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'plumb_reader') then
     grant execute on function plumb.log_need(bigint, text, text, text, text, text, text, boolean, text) to plumb_reader;
+    grant execute on function plumb.log_told(bigint, text, text, text) to plumb_reader;
   end if;
 end $$;
 

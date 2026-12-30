@@ -36,6 +36,7 @@ end $$;
 grant execute on function plumb.log_call(text, text, text, text, jsonb, boolean, integer) to plumb_reader;
 grant execute on function plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text, jsonb) to plumb_reader;
 grant execute on function plumb.log_need(bigint, text, text, text, text, text, text, boolean, text) to plumb_reader;
+grant execute on function plumb.log_told(bigint, text, text, text) to plumb_reader;
 grant execute on function plumb.judge_answer(bigint, text, text, text, text, text) to plumb_reader;
 """
     if subprocess.run(["psql", url, "-q"], input=sql, text=True).returncode != 0:

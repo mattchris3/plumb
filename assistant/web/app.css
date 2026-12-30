@@ -276,6 +276,7 @@ body.itemOpen #page { padding-right: 484px; }
 .msgBot.failed { color: var(--red); }
 .after { display: flex; flex-direction: column; gap: 4px; max-width: 90%; font-size: 11px; color: var(--gray-500); margin-top: -4px; }
 .after p { margin: 0; }
+.after .kept { margin: 2px 0 6px; padding-left: 10px; border-left: 2px solid var(--accent); font-size: 13px; line-height: 1.5; color: var(--gray-300); }
 .after .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .after button, .chips button { padding: 4px 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.08); background: transparent; color: var(--gray-400); font-size: 11px; transition: all 150ms ease; }
 .after button:hover, .chips button:hover { border-color: var(--white); color: var(--white); }

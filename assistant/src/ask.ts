@@ -47,6 +47,7 @@ async function reply(ai: Ai, session: Session, talk: Conversation, question: str
   for (const n of a.next) console.error(`  [next] ${n.tool} | ${n.question}`);
   for (const d of a.dropped) console.error(`  [next dropped] ${d.why}: ${d.question}`);
   if (process.env.PLUMB_SHOW_RESULTS) console.error(`  [need] ${a.need.need} | ${a.need.result} | ${a.need.reason ?? "-"} | ${a.need.missing ?? "-"}${a.again ? " | asked again" : ""}`);
+  if (a.told) console.error(`  [told] ${a.told.kind} | ${a.told.item ?? "-"} | ${a.told.item_name ?? "-"}`);
   console.error(`  [usage] ${a.tokens.input} tokens in (${a.tokens.cached} from cache), ${a.tokens.output} out, model ${ai.model}`);
 
   const checked = await checkAndSave(ai, session, talk, a);
@@ -54,6 +55,7 @@ async function reply(ai: Ai, session: Session, talk: Conversation, question: str
     console.error(`  [audit] ${checked.audit.verdict}, ${checked.audit.tokens_in} tokens in, ${checked.audit.tokens_out} out`);
     for (const p of checked.audit.problems) console.error(`  [audit] "${p.sentence}": ${p.why}`);
   }
+  if (checked.saved) console.error(`  [saved as a need] ${checked.saved === "part" ? "the part Plumb could not answer" : "the question"}`);
   if (checked.notSaved) console.error(`  [not saved] ${checked.notSaved}. Run python3 db/make_reader.py once to set this up.`);
   else if (checked.id !== null) console.error(`  [saved] answer ${checked.id}${checked.flags.length ? `, to look at: ${checked.flags.join("; ")}` : ""}`);
   return checked.id;

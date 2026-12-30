@@ -40,13 +40,15 @@ export interface Need {
 
 const list = (words: Record<string, string>) => Object.entries(words).map(([k, v]) => `${k} (${v})`).join("; ");
 export const NEED_RULES = `What the question was about:
-- Every answer ends with one more line, after the >> questions. It matters most when you could not answer, so never leave it out. The owner never sees it. Exactly this form, starting with the word need: >> need | the need | the result | the reason | what was missing
+- Every answer ends with one more line, after the >> questions. It matters most when you could not answer, so never leave it out. The owner never sees it. Exactly this form, starting with the word need: >> need | the need | the result | the reason | what was missing | what they told you
 - The need is what the owner is trying to do, not the word they used. One of: ${list(NEEDS)}.
 - The result: answered (they got what they asked for), partly (they got something close, or only some of it), or not_answered. Judge it strictly: revenue given for a question about profit is not_answered.
 - The reason, only when the result is not "answered", otherwise "-". One of: ${list(REASONS)}.
 - What was missing: at most eight English words, such as "sales split by staff member", otherwise "-". Never a person's name, a phone number or a figure.
-- Always in English, whatever language the answer is in. Two examples: >> need | sales | partly | not_built | sales split by staff member
-  and: >> need | item | answered | - | -`;
+- What they told you: decision or correction, then the item code a tool gave, when their message was one of those two (see above). Otherwise "-". Decide this for every message, however short, and in every language.
+- Always in English, whatever language the answer is in. Three examples: >> need | sales | partly | not_built | sales split by staff member | -
+  and: >> need | item | answered | - | - | -
+  and, after "already ordered that": >> need | what_to_buy | answered | - | - | decision 200101`;
 
 // Models dress a line up: bold, a bullet, backticks, or on the end of a sentence. All of those are still the need line.
 // Without the >> mark it only counts when a known need follows, so that an ordinary table or sentence is left alone.

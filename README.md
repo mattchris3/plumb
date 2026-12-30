@@ -101,6 +101,8 @@ This is an early version. Everything below runs on made-up data that ships with 
 - Every answer also gets a note of what the owner was trying to do, whether they got it, and if not, why (`plumb.needs`,
   written in `assistant/src/needs.ts`). Counted by day, week and month, it shows which needs Plumb should meet next.
   A person reads the notes and decides. Nothing in Plumb changes by itself because of them.
+- When Plumb lacks what a question needs, the app says it was saved, once it really is. An owner who says what they decided, or
+  that a figure is wrong, gets the same line (`src/told.ts`). Nothing they say changes a figure; a correction goes to the review.
 - This is not model training and nothing adjusts itself. Real questions decide what gets tested; a
   person decides what to change; the tests show whether the change helped.
 
