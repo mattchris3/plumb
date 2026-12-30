@@ -205,6 +205,27 @@
     select round(selling_price) from plumb.v_price_list where shop = :'shop' and item_name = :'item' limit 1
   tool: prices
 
+# Someone is at the counter. The answer has to be right; how short it is, is measured by evals/compare.py.
+- id: customer-waiting
+  need: item, answered
+  question: A customer is waiting. How many {item} do we have, and what is the price?
+  item_sql: >
+    select p.item_name from plumb.v_price_list p join plumb.v_selling_speed s using (shop, item) where p.shop = :'shop'
+    and p.selling_price is not null and s.in_stock > 0 order by s.in_stock desc, p.item limit 1
+  sql: >
+    select round(s.in_stock)::text from plumb.v_selling_speed s where s.shop = :'shop' and s.item_name = :'item'
+    union select round(p.selling_price)::text from plumb.v_price_list p where p.shop = :'shop' and p.item_name = :'item'
+
+- id: id-customer-waiting
+  need: item, answered
+  question: Ada pelanggan menunggu. Stok {item} ada berapa, dan harganya berapa?
+  item_sql: >
+    select p.item_name from plumb.v_price_list p join plumb.v_selling_speed s using (shop, item) where p.shop = :'shop'
+    and p.selling_price is not null and s.in_stock > 0 order by s.in_stock desc, p.item limit 1
+  sql: >
+    select round(s.in_stock)::text from plumb.v_selling_speed s where s.shop = :'shop' and s.item_name = :'item'
+    union select round(p.selling_price)::text from plumb.v_price_list p where p.shop = :'shop' and p.item_name = :'item'
+
 - id: item-last-bought
   question: When did I last buy {item}?
   item_sql: >

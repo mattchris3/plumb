@@ -148,14 +148,14 @@ def wrong_language(question, answer):
     return "part Indonesian" if wanted == "English" and SET_PHRASES.search(answer) else None
 
 
-def follow_offer(shop, role, question, first, got):
+def follow_offer(shop, role, question, first, got, env=None):
     """A test of the next questions Plumb offers: take the first one it offered and ask it in the same session.
     It passes when the offer gets a real answer worked out from a tool, with nothing refused or failed. The tool may
     have been called for the question before it, but then every number in the answer must be in what that tool returned."""
     if not got["offers"]:
         return ["offered no next question"]
     offer = got["offers"][0]
-    then = ask(shop, role, offer, [*first, question])
+    then = ask(shop, role, offer, [*first, question], env)
     got["followed"] = f'Asked the first offer, "{offer}". Tool calls: ' + ("; ".join(l.replace("[tool] ", "") for l in then["tool_lines"]) or "none") + f". Plumb said:\n\n{then['answer']}"
     wrong = []
     if then["crashed"] or not then["answer"]:
@@ -195,7 +195,7 @@ def untraced_numbers(answer, sources):
     return sorted(numbers_in(answer) - known, key=int)
 
 
-def ask(shop, role, question, first=()):
+def ask(shop, role, question, first=(), env=None):
     """One question through the real command line. first: earlier questions asked in the same session before it.
     Only the last answer is scored, and only its tool calls count for the tool check, but every earlier question,
     answer and tool result counts as a source when the last answer's numbers are traced."""
@@ -203,7 +203,7 @@ def ask(shop, role, question, first=()):
     before = [part for q in first for part in ("--first", q)]
     done = subprocess.run(["npx", "tsx", "src/ask.ts", "--shop", shop, "--role", role, "--as", "eval", *before, question],
                           cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True,
-                          env={**os.environ, "PLUMB_SHOW_RESULTS": "1", "PLUMB_RECORD": "0"})   # test runs are not saved as real questions
+                          env={**os.environ, "PLUMB_SHOW_RESULTS": "1", "PLUMB_RECORD": "0", **(env or {})})   # test runs are not saved as real questions
     lines = done.stderr.split("\n")
     last = lines[max((i for i, l in enumerate(lines) if "[next question]" in l), default=-1) + 1:]
     usage = re.findall(r"\[usage\] (\d+) tokens in .*?(\d+) out", done.stderr)
@@ -222,15 +222,36 @@ def ask(shop, role, question, first=()):
             "seconds": time.time() - started}
 
 
-def main():
-    args = sys.argv[1:]
-    if not args or args[0].startswith("--"):
-        sys.exit(__doc__)
-    shop, dry = args[0], "--dry" in args
-    only = args[args.index("--only") + 1] if "--only" in args else None
-    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
-    if not url:
-        sys.exit("put DATABASE_URL in .env.local")
+def judge(url, shop, case, question, first, item, expected, env=None):
+    """Ask one question and say what is wrong with the answer. Empty means it passes."""
+    got = ask(shop, case.get("role", "owner"), question, first, env)
+    if got["crashed"] or not got["answer"]:
+        wrong = ["the assistant gave no answer: " + (got["errors"].split("\n")[-1] if got["errors"] else "nothing printed")]
+    elif case.get("check") == "offer":
+        wrong = follow_offer(shop, case.get("role", "owner"), question, first, got, env)
+    else:
+        wrong = score(case, expected, got["answer"], got["tool_lines"])
+        if case.get("word"):
+            code = "".join(query(url, shop, case["word"], item)[:1])
+            if [x.strip() for x in got["word"].split("|")][1:2] != [code]:
+                wrong.append(f"pointed out {got['word'] or 'no word'}, should be one for item {code}" + (f" (refused: {got['word_refused']})" if got["word_refused"] else ""))
+        if case.get("note") == "must" and not noted_right(case, got["need"]):
+            wrong.append(f"noted as {got['need'] or 'nothing'}, should be {case['need']}")
+        failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
+        if failed_tools:
+            wrong.append("a tool failed: " + ", ".join(failed_tools))
+    other = wrong_language(question, got["answer"])
+    if other:
+        wrong.append(f"answered in {other}")
+    strange = [o for o in got["offers"] if wrong_language(question, o)]
+    if strange:
+        wrong.append(f'offered in the other language: "{strange[0]}"')
+    untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
+    return got, wrong, untraced
+
+
+def load_cases(shop, only=None):
+    """The questions of questions.yaml and this shop's own."""
     with open(os.path.join(HERE, "questions.yaml"), encoding="utf-8") as f:
         cases = yaml.safe_load(f)
     # Real questions asked at this shop, added by "npm run review -- test <number>". Git ignores the folder.
@@ -242,7 +263,19 @@ def main():
         if waiting:
             print(f"waiting for a correct answer in {own}: {', '.join(waiting)}")
         cases += [c for c in real if (c.get("sql") or "").strip()]
-    cases = [c for c in cases if only is None or any(o == c["id"] or o.endswith("-") and c["id"].startswith(o) for o in only.split(","))]
+    return [c for c in cases if only is None or any(o == c["id"] or o.endswith("-") and c["id"].startswith(o) for o in only.split(","))]
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0].startswith("--"):
+        sys.exit(__doc__)
+    shop, dry = args[0], "--dry" in args
+    only = args[args.index("--only") + 1] if "--only" in args else None
+    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
+    if not url:
+        sys.exit("put DATABASE_URL in .env.local")
+    cases = load_cases(shop, only)
 
     results, report, skipped, broken = [], [], [], []
     for case in cases:
@@ -278,29 +311,7 @@ def main():
             print(f"{case['id']}\n{''.join(f'  first: {q}{chr(10)}' for q in first)}  asks: {question}\n  {check}: {'; '.join(expected[:8])}{' ...' if len(expected) > 8 else ''}")
             continue
 
-        got = ask(shop, case.get("role", "owner"), question, first)
-        if got["crashed"] or not got["answer"]:
-            wrong = ["the assistant gave no answer: " + (got["errors"].split("\n")[-1] if got["errors"] else "nothing printed")]
-        elif check == "offer":
-            wrong = follow_offer(shop, case.get("role", "owner"), question, first, got)
-        else:
-            wrong = score(case, expected, got["answer"], got["tool_lines"])
-            if case.get("word"):
-                code = "".join(query(url, shop, case["word"], item)[:1])
-                if [x.strip() for x in got["word"].split("|")][1:2] != [code]:
-                    wrong.append(f"pointed out {got['word'] or 'no word'}, should be one for item {code}" + (f" (refused: {got['word_refused']})" if got["word_refused"] else ""))
-            if case.get("note") == "must" and not noted_right(case, got["need"]):
-                wrong.append(f"noted as {got['need'] or 'nothing'}, should be {case['need']}")
-            failed_tools = sorted({l.split()[1] for l in got["tool_lines"] if l.rstrip().endswith("(failed)")})
-            if failed_tools:
-                wrong.append("a tool failed: " + ", ".join(failed_tools))
-        other = wrong_language(question, got["answer"])
-        if other:
-            wrong.append(f"answered in {other}")
-        strange = [o for o in got["offers"] if wrong_language(question, o)]
-        if strange:
-            wrong.append(f'offered in the other language: "{strange[0]}"')
-        untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
+        got, wrong, untraced = judge(url, shop, case, question, first, item, expected)
         words = len(got["answer"].split())
         results.append({"id": case["id"], "wrong": wrong, "untraced": untraced, "words": words, "noted": noted_right(case, got["need"]), "expected_need": case.get("need"), **got})
         print(f"{'FAILED ' if wrong else 'passed '}  {case['id']}  ({got['seconds']:.0f}s)"

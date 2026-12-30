@@ -103,6 +103,16 @@ This is an early version. Everything below runs on made-up data that ships with 
 - This is not model training and nothing adjusts itself. Real questions decide what gets tested; a
   person decides what to change; the tests show whether the change helped.
 
+**Changing how Plumb talks** (`assistant/playbook/`, `assistant/src/playbook.ts`)
+- How Plumb talks and which next questions it offers are plain lines in `talking.md` and `next-questions.md`, for every shop.
+  A line is only words to the AI. Figures, access, the number check and the tests are kept by the tools, the database and
+  the code, whatever a line says.
+- A change is one line, waiting as a small file in `playbook/changes/`, with what it is for in a form code can measure.
+- `python3 evals/compare.py <change> "<shop>"` asks every test question with and without it. One question that was right and
+  comes out wrong stops it. So does a change that does not do what it is for.
+- The Accuracy page then shows both answers, and a person presses Use it or Leave it. The line goes into the file; the commit
+  is theirs. The page shows this only in a copy that has its git folder.
+
 **What Plumb may adjust** (`assistant/src/words.ts`)
 - The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once
   whether to remember it. Only the owner's tap saves it (`plumb.shop_notes`), it stays with that shop, and it can be
@@ -167,6 +177,7 @@ Put `DATABASE_URL` and an AI key (`ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY` wit
 
     cd .. && python3 evals/run.py "toko contoh" --dry    # the questions and their correct answers
     python3 evals/run.py "toko contoh"                   # ask them all and score the answers
+    python3 evals/compare.py                             # changes to how Plumb talks that wait for a test
 
 To read a retailer's own exports into the standard:
 

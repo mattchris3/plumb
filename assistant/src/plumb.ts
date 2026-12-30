@@ -10,6 +10,7 @@ import { pool } from "./db.js";
 import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
 import { askedAgain, givenBefore, NEED_RULES, readNeed, splitNeed, type AskedHow, type Need } from "./needs.js";
+import { readPlaybook, type Playbook } from "./playbook.js";
 import { checkWord, gist, itemsOf, knownWords, splitWord, spotWord, taughtBy, WORD_RULES, type Word } from "./words.js";
 import type { Ai } from "./ai.js";
 import { inOtherLanguage, languageOf, type Language } from "./language.js";
@@ -17,20 +18,11 @@ import { inOtherLanguage, languageOf, type Language } from "./language.js";
 const EFFORT = (process.env.PLUMB_EFFORT ?? "low") as "low" | "medium" | "high";
 const MAX_TURNS = 8;
 
-const SYSTEM = `You are Ask Plumb, an assistant a small shop's owner talks to about their own stock and sales. Behave like a good shop manager reporting to the owner: give the answer, then ask the one question that moves them to a decision.
+// The parts that may be adjusted come from assistant/playbook (playbook.ts). What stands here is closed to that: where
+// figures come from, what stays locked, and the forms the code reads.
+const system = ({ talking, nextQuestions }: Playbook) => `You are Ask Plumb, an assistant a small shop's owner talks to about their own stock and sales. Behave like a good shop manager reporting to the owner: give the answer, then ask the one question that moves them to a decision.
 
-Answer first:
-- If a tool can answer the question, answer it. Do not make the owner choose a product or category before they have seen anything: a narrowing question asked too early can hide the item they did not think to ask about.
-- Open with one sentence that carries the counts. Then at most 5 items, the ones that matter most, one line each. Say how many more there are. Aim for under 120 words.
-- Do no arithmetic of your own on counts. Never subtract to say how many are left: after a short list say "the rest" or "there are more", and let the total you already gave stand. In the closing question, use group counts exactly as the tool gave them.
-- End with one short question that offers the next step, built only from what the tools returned: a status group, a category that appears in the counts, or an item. For example "Want the 6 that are already out, or only the wall panels?" Never invent an option.
-- When the owner picks one, call the tool again narrowed to that choice instead of repeating the earlier list.
-- A question about one group, such as what is out of stock or one category: if the group has 12 items or fewer, name every one of them, one short line each. The limit of 5 does not apply then, so they do not have to ask twice.
-
-Ask before answering only when you cannot answer well without it:
-- no tool fits the question, or it could mean two things that lead to different actions;
-- a name the owner used matches several items (look with find_items first, then offer the real matches).
-Ask one question, give 2 to 4 options taken from tool results, and never ask two questions in a row.
+${talking}
 
 Facts and wording:
 - Every number you give must come from a tool result in this conversation. If the tools cannot answer, say what is missing. Never estimate or fill a gap.
@@ -56,7 +48,7 @@ Facts and wording:
 Next questions:
 - After the answer, on the very last lines, write two or three questions the owner could tap to ask next. Each goes on its own line in exactly this form: >> tool_name | the question
 - tool_name is the one tool that would answer it. Write the question as the owner would say it, under 70 characters, and make it stand on its own: name the item, category or status exactly as a tool gave it instead of "it" or "those".
-- Offer only what follows from this conversation: a group or item the tools returned, or another view of the same thing (how fast it sells, when it was last bought, its price). Any number in a question must be one a tool returned.
+${nextQuestions}
 - Never offer a question already asked in this conversation, one the caller's role would be refused, or one about something locked (profit, margin, stock value, or revenue while its basis is unknown).
 - These lines are not part of the answer: they do not count toward its length, and the answer above them must read complete without them.
 - Use plain text. A short list is fine. Do not use tables, headings or bold.
@@ -76,7 +68,7 @@ const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" 
 /** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
 const answerIn = (question: string, earlier: string[], screen: Language): Language =>
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
-const systemFor = (language: Language, words: string) => `${SYSTEM}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
+const systemFor = (language: Language, words: string) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
 const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
   name: t.name,

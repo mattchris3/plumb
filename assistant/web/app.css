@@ -784,3 +784,13 @@ html.vt .inner { animation: none; }
 .whatIf .wordList li > span { flex: 1 1 auto; }
 .bigSet ~ p.quiet { margin: 8px 0 0; font-size: 13px; }
 .whatIf .wordList b { font-weight: 600; color: var(--white); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Accuracy: a change to Plumb's instructions, waiting for a yes or no */
+.change { border: 1px solid var(--line, var(--gray-700)); border-radius: 8px; padding: 16px 18px; margin-top: 12px; display: grid; gap: 10px; }
+.change p, .change .kpiLabel { margin: 0; }
+.changeLine { font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+.changeRun { margin: 0; padding: 10px 12px; border-radius: 6px; background: rgba(255, 255, 255, .05); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.changePair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; padding-top: 10px; }
+.changePair > .nm { grid-column: 1 / -1; }
+.change .said:empty { display: none; }
+@media (max-width: 700px) { .changePair { grid-template-columns: 1fr; } }

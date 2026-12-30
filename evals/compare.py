@@ -1,0 +1,155 @@
+"""Try a waiting change to how Plumb talks: every test question, with and without it, compared one by one.
+
+    python3 evals/compare.py                              list the changes that wait
+    python3 evals/compare.py <change> "<shop name>"       try one (the changes are in assistant/playbook/changes)
+    python3 evals/compare.py <change> "<shop name>" --quick   only the questions it is meant to help. A first look:
+                                                          it does not count as the test
+
+The same fixed checks as run.py decide, never an AI's opinion. The AI does not answer the same way twice, so when a
+question comes out right on one side and wrong on the other, both sides are asked two more times and the best of three
+counts. One question that was right and is now wrong stops the change, whatever the others gained. A question that is right on both
+sides is asked once each, so a change that spoils an answer only now and then can slip through.
+
+The result goes to the Accuracy page, where a person says yes or no. Nothing is changed here.
+It asks each question at least twice, four at a time. Needs what run.py needs.
+"""
+import atexit, datetime as dt, json, os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from run import HERE, REPO, judge, load_cases, query
+from load import from_env_file
+
+CHANGES = os.path.join(REPO, "assistant", "playbook", "changes")
+
+
+def waiting():
+    found = []
+    for name in sorted(os.listdir(CHANGES)) if os.path.isdir(CHANGES) else []:
+        if name.endswith(".json"):
+            with open(os.path.join(CHANGES, name), encoding="utf-8") as f:
+                found.append(json.load(f))
+    return [c for c in found if not c.get("decided")]
+
+
+def meets(aim, got):
+    """Does this answer do what the change is for? A wrong answer never does, however short it is."""
+    short = not aim.get("most_words") or 0 < len(got["answer"].split()) <= aim["most_words"]
+    offered = not aim.get("offers") or any(re.search(rf"\b({aim['offers']})\b", o, re.I) for o in got["offers"])
+    return short and offered and not got["wrong"]
+
+
+def middle(tries, good):
+    """The verdict of most tries, and one try that shows it."""
+    most = sum(map(good, tries)) * 2 > len(tries)
+    return most, next(t for t in tries if good(t) == most)
+
+
+def main():
+    words = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if len(words) != 2:
+        print(__doc__)
+        print("Waiting:", *[f"  {c['id']}: {c['line'] or 'takes out: ' + c['was']}" for c in waiting()] or ["  none"], sep="\n")
+        return
+    name, shop, quick = *words, "--quick" in sys.argv
+    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
+    if not url:
+        sys.exit("put DATABASE_URL in .env.local")
+    change = next((c for c in waiting() if c["id"] == name), None)
+    if not change:
+        sys.exit(f'No change called "{name}" is waiting. Waiting: {", ".join(c["id"] for c in waiting()) or "none"}')
+    folder = tempfile.mkdtemp(prefix="plumb-change-")
+    atexit.register(shutil.rmtree, folder, True)
+    made = subprocess.run(["npx", "tsx", "src/trychange.ts", name, folder], cwd=os.path.join(REPO, "assistant"), text=True, capture_output=True)
+    if made.returncode:
+        sys.exit(made.stderr.strip())
+    stamp = json.loads(made.stdout.strip().split("\n")[-1])["print"]
+    aim = change["aim"]
+    cases = [c for c in load_cases(shop) if not quick or c["id"] in aim["questions"]]
+    lost = set(aim["questions"]) - {c["id"] for c in cases}
+    if lost:
+        sys.exit(f"questions.yaml has no question called {', '.join(sorted(lost))}")
+
+    path = os.path.join(HERE, "reports", f"change-{name}-{re.sub(r'[^a-zA-Z0-9]+', '-', shop)}.json")
+    if not quick and os.path.exists(path):
+        os.remove(path)      # the test before this one no longer counts, however this one ends
+
+    def one(case):
+        item = (query(url, shop, case["item_sql"]) or [None])[0] if case.get("item_sql") else None
+        if case.get("item_sql") and not item:
+            expected = []
+        elif case.get("check") == "offer":
+            expected = ["a next question that can be answered"]
+        else:
+            expected = query(url, shop, case["sql"], item)
+        if not expected and (case.get("check") != "none" or case.get("item_sql") and not item):
+            print(f"skipped  {case['id']}: this shop has nothing that fits the question", flush=True)
+            return None
+        question = case["question"].replace("{item}", item or "")
+        first = [q.replace("{item}", item or "") for q in case.get("first", [])]
+        sides = {"before": [], "after": []}
+
+        def again():
+            for side, tries in sides.items():
+                for _ in range(2):      # an answer that never came says nothing about the change: ask once more
+                    got, wrong, loose = judge(url, shop, case, question, first, item, expected, {"PLUMB_PLAYBOOK": os.path.join(folder, side)})
+                    if not got["crashed"] and got["answer"]:
+                        break
+                else:
+                    raise RuntimeError(f"{case['id']}: the AI gave no answer twice ({(got['errors'] or 'nothing printed').splitlines()[-1]})")
+                tries.append({**got, "wrong": wrong, "loose": loose})
+        right = lambda t: not t["wrong"]
+        again()
+        aimed = case["id"] in aim["questions"]
+        if aimed or right(sides["before"][0]) != right(sides["after"][0]):
+            again(); again()
+        (was, b), (now, a) = (middle(sides[s], right) for s in ("before", "after"))
+        row = {"id": case["id"], "question": question, "before": b["answer"], "after": a["answer"], "wrong": a["wrong"] or b["wrong"], "was": was, "now": now,
+               "words": [len(b["answer"].split()), len(a["answer"].split())], "loose": [len(b["loose"]), len(a["loose"])]}
+        if aimed:
+            (met_b, b), (met_a, a) = (middle(sides[s], lambda t: meets(aim, t)) for s in ("before", "after"))
+            row["aim"] = {"id": case["id"], "question": question, "before": b["answer"], "after": a["answer"], "wrong": a["wrong"], "met_before": met_b, "met_after": met_a,
+                          "words_before": len(b["answer"].split()), "words_after": len(a["answer"].split())}
+        model.add(a["model"])
+        print(f"{'BROKE   ' if was and not now else 'fixed   ' if now and not was else 'same    '} {case['id']}  "
+              f"{'right' if was else 'wrong'} before, {'right' if now else 'wrong'} after, {row['words'][0]} to {row['words'][1]} words"
+              + (f"  {'; '.join(row['wrong'])}" if row["wrong"] else ""), flush=True)
+        return row
+
+    model = set()
+    print(f"{len(cases)} questions, each with and without the change. Four at a time.", flush=True)
+    pool = ThreadPoolExecutor(4)
+    try:
+        rows = list(pool.map(one, cases))
+    except (RuntimeError, KeyboardInterrupt) as error:
+        pool.shutdown(wait=False, cancel_futures=True)
+        sys.exit(f"\nStopped, and nothing was saved. {error}\nIf a view or column is missing, load the shop again (python3 db/load.py) and run this again.")
+    skipped = [c["id"] for c, r in zip(cases, rows) if r is None]
+    rows = [r for r in rows if r]
+    if not rows:
+        sys.exit("This shop has nothing to try the change on.")
+    slim = lambda r: {k: r[k] for k in ("id", "question", "before", "after", "wrong")}
+    aims = [r["aim"] for r in rows if "aim" in r]
+    result = {"id": name, "shop": shop, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "model": ", ".join(sorted(m for m in model if m)) or None,
+              "print": stamp, "questions": len(rows), "before": sum(r["was"] for r in rows), "after": sum(r["now"] for r in rows),
+              "broke": [slim(r) for r in rows if r["was"] and not r["now"]], "fixed": [slim(r) for r in rows if r["now"] and not r["was"]],
+              "words": {"before": round(sum(r["words"][0] for r in rows) / len(rows)), "after": round(sum(r["words"][1] for r in rows) / len(rows))},
+              "loose": {"before": sum(r["loose"][0] for r in rows), "after": sum(r["loose"][1] for r in rows)}, "aim": aims, "skipped": skipped}
+    print(f"\nRight before the change: {result['before']} of {len(rows)}. Right with it: {result['after']} of {len(rows)}.")
+    print(f"Average answer: {result['words']['before']} words before, {result['words']['after']} with it.")
+    print(f"Numbers to check by hand: {sum(r['loose'][0] for r in rows)} before, {sum(r['loose'][1] for r in rows)} with it.")
+    for a in aims:
+        print(f"What it is for, {a['id']}: {'met' if a['met_before'] else 'not met'} before ({a['words_before']} words), {'met' if a['met_after'] else 'not met'} with it ({a['words_after']} words).")
+    if result["broke"]:
+        print("Broken by the change: " + ", ".join(r["id"] for r in result["broke"]))
+    if quick:
+        print("This was a first look and is not saved. Run it without --quick for the test that counts.")
+        return
+    if result["before"] * 10 < len(rows) * 8:
+        sys.exit("Fewer than 8 in 10 were right even without the change, so this test cannot tell. Nothing was saved. Run evals/run.py first and see what is wrong.")
+    os.makedirs(os.path.join(HERE, "reports"), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=1)
+    print("Now open Accuracy in the web app to say yes or no.")
+
+
+if __name__ == "__main__":
+    main()

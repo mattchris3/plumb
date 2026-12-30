@@ -1,0 +1,17 @@
+{
+  "id": "customer-waiting",
+  "part": "talking",
+  "was": null,
+  "line": "- When the owner says a customer is waiting, answer in at most two short lines, under 30 words: only what was asked. Leave out the closing question and anything else you noticed.",
+  "after": "- A question about one group, such as what is out of stock or one category: if the group has 12 items or fewer, name every one of them, one short line each. The limit of 5 does not apply then, so they do not have to ask twice.",
+  "why": "With a customer at the counter there is no time to read. The owner needs the stock and the price, and nothing else.",
+  "aim": {
+    "questions": [
+      "customer-waiting",
+      "id-customer-waiting"
+    ],
+    "most_words": 35
+  },
+  "decided": "no",
+  "decided_at": "2026-12-30T13:37:14.966Z"
+}

@@ -677,8 +677,38 @@ function accuracyPage() {
     document.body.classList.add("itemOpen");
   }
 
+  // One change to Plumb's instructions: the line, what it did to the test questions, and the person's yes or no.
+  function changeCard(c) {
+    const W = A.changes, r = c.result;
+    const say = (answer) => async (event) => {
+      const said = event.target.closest(".change").querySelector(".said");
+      event.target.disabled = true;
+      try { await api("/api/changes", { id: c.id, answer, print: c.print }); load(); } catch (error) { said.textContent = error.message; event.target.disabled = false; }
+    };
+    const button = (label, answer, first) => el("button", { class: "btn" + (first ? " primary" : ""), type: "button", on: { click: say(answer) } }, label);
+    const pair = (a) => el("div", { class: "changePair" }, el("p", { class: "nm" }, a.question),
+      el("div", {}, el("div", { class: "kpiLabel" }, W.without(a.words_before)), el("p", { class: "answerText" }, a.before)),
+      el("div", {}, el("div", { class: "kpiLabel" }, W.withIt(a.words_after)), el("p", { class: "answerText" }, a.after)),
+      a.wrong.length ? el("p", { class: "nm" }, W.stillWrong, " ", el("span", { class: "quiet" }, a.wrong.join("; "))) : null);
+    const run = ["untested", "old"].includes(c.state) ? el("pre", { class: "changeRun" }, `python3 evals/compare.py ${c.id} "${shop.shop}"`) : null;
+    return el("div", { class: "change" },
+      el("p", {}, badge(W.states[c.state], c.state === "ready" || c.state === "yes" ? "positive" : c.state === "broke" || c.state === "wrong" ? "warning" : undefined), " ", el("span", { class: "quiet" }, W.parts[c.part])),
+      c.was ? [el("div", { class: "kpiLabel" }, W.out), el("p", { class: "changeLine quiet" }, c.was.replace(/^- /, ""))] : null,
+      c.line ? [el("div", { class: "kpiLabel" }, W.add), el("p", { class: "changeLine" }, c.line.replace(/^- /, ""))] : null,
+      el("p", { class: "quiet" }, c.why),
+      c.state === "wrong" ? el("p", {}, c.wrong) : W.notes[c.state] ? el("p", {}, W.notes[c.state]) : null, run,
+      r && c.state !== "old" && c.state !== "wrong" ? [el("p", {}, W.score(r), " ", el("span", { class: "quiet" }, W.tested(stamp(r.at), r.shop))),
+        ...r.broke.length ? [el("div", { class: "kpiLabel" }, W.broken), el("ul", { class: "plainList" }, r.broke.map((b) => el("li", {}, b.question, " ", el("span", { class: "quiet" }, b.wrong.join("; ")))))] : [],
+        r.loose.after > r.loose.before ? el("p", {}, W.loose(r.loose)) : null,
+        ...r.aim.map(pair)] : null,
+      c.state === "yes" ? el("p", { class: "quiet" }, W.inUse) : null,
+      el("div", { class: "cardActions" }, c.state === "ready" ? button(W.yes, "yes", true) : null, c.decided ? null : button(W.no, "no"), c.may_undo ? button(W.back, "back") : null),
+      el("p", { class: "said act", role: "status" }));
+  }
+
   async function load() {
     try {
+      const { changes, failed } = await api("/api/changes").catch((error) => ({ changes: [], failed: error.message }));      // the rest of the page still shows
       const d = await api(`/api/accuracy${all ? "?all=1" : ""}`);
       const t = d.totals, run = d.runs.find((r) => !r.partial) ?? d.runs[0];
       const tab = (label, on, to) => el("button", { class: "btn" + (on ? " primary" : ""), type: "button", "aria-pressed": String(on), on: { click: () => { all = to; load(); } } }, label);
@@ -688,6 +718,7 @@ function accuracyPage() {
           kpi(C.clean, t.answers ? A.percent(t.clean, t.answers) : "–", C.cleanNote(t.answers)),
           kpi(C.auditor, d.agreement.judged ? A.percent(d.agreement.agreed, d.agreement.judged) : C.auditorNone, C.auditorNote(d.agreement)),
           kpi(C.waiting, number(t.waiting), C.waitingNote(t))),
+        failed ? section(A.changes.title, null, el("p", {}, failed)) : changes.length ? section(A.changes.title, A.changes.about, ...[...changes].sort((a, b) => !!a.decided - !!b.decided).map(changeCard)) : null,
         section(A.review, A.reviewAbout,
           el("div", { class: "bar" }, el("div", { class: "cardActions" }, tab(A.waitingTab, !all, false), tab(A.allTab, all, true))),
           d.rows.length ? table([

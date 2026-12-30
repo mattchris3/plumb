@@ -27,6 +27,7 @@ import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
+import { decide, fingerprint, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict } from "./playbook.js";
 import { shortNames } from "./names.js";
 import { FAMILY_MIN, LISTS, OTHER } from "./lists.js";
 
@@ -43,6 +44,9 @@ const session: Session = {
 };
 if (session.role !== "owner" && session.role !== "staff") throw new Error("--role must be owner or staff");
 const port = Number(options["--port"] ?? 4173);
+
+let deciding = false;
+const DEVELOPER = existsSync(join(WEB, "..", "..", ".git"));      // the copy a person commits from
 
 const ai = aiFor(session.shop);
 const owner = ownerPool();
@@ -113,6 +117,11 @@ const who = () => (session.role === "owner" ? [session.shop] : [session.shop, se
 const logSession = (tool: string, input: object, rows: number) => reader.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, $6, $7)",
   [session.shop, session.actor, session.role, tool, JSON.stringify(input), true, rows]);
 
+/** What names something of this shop's own: it never goes into a file for every shop. */
+async function shopNames(): Promise<string[]> {
+  const { rows } = await owner.query("select item_name, item_code from plumb.v_items where shop = $1", [session.shop]);
+  return [session.shop, ...rows.flatMap((r) => [r.item_name, r.item_code])].filter(Boolean);
+}
 async function sessionList(q: string) {
   const params: string[] = who();
   const find = q ? ` and (s.title ilike $${params.length + 1} or exists (select 1 from plumb.answers a where a.shop = s.shop and a.conversation = s.id
@@ -676,6 +685,37 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       [session.shop, session.actor, session.role, "accuracy", JSON.stringify(all ? { all: true } : {}), true, rows.length]);
     return { totals, agreement, flags, weeks: weeks.reverse(), runs,
       rows: rows.map((r) => ({ ...r, id: Number(r.id), audit: r.audit ? { verdict: r.audit.verdict, problems: r.audit.problems ?? [] } : null })) };
+  },
+
+  // Changes to how Plumb talks, for every shop (playbook.ts). A yes ends in a commit, so this is only for the copy of
+  // Plumb that has its git folder: a shop's own owner never sees it.
+  "GET /api/changes": async () => {
+    if (session.role !== "owner" || !DEVELOPER) return { changes: [] };
+    const book = readPlaybook(), names = await shopNames();
+    return { changes: readChanges().map((c) => {
+      if (c.decided) return { ...c, state: c.decided, result: null, may_undo: c.decided === "yes" && !problem(undone(c), partFile(c.part)) };
+      const result = readResult(c.id, session.shop), wrong = problem(c, partFile(c.part), names);
+      return { ...c, state: wrong ? "wrong" : verdict(c, result, book), wrong, result, print: fingerprint(c, book) };
+    }) };
+  },
+  "POST /api/changes": async (req) => {
+    if (session.role !== "owner" || !DEVELOPER) throw new Refused(403, "This copy of Plumb cannot change how Plumb talks.");
+    const input = await body(req), answer = input?.answer as "yes" | "no" | "back";
+    if (deciding) throw new Refused(409, "Another answer is being saved. Open the page again.");
+    deciding = true;      // one at a time: two presses at once would write the line twice
+    try {
+      const change = readChanges().find((c) => c.id === input?.id);
+      if (!change || !["yes", "no", "back"].includes(answer)) throw new Refused(400, "Say which change, and yes or no.");
+      if (answer === "back" ? change.decided !== "yes" : change.decided) throw new Refused(409, "This change was already decided. Open the page again.");
+      const wrong = answer === "no" ? null : problem(answer === "back" ? undone(change) : change, partFile(change.part), answer === "yes" ? await shopNames() : []);
+      if (wrong) throw new Refused(409, wrong);
+      // what the person saw is what goes in: the same line, on the same text, that was tested
+      if (answer === "yes" && (input.print !== fingerprint(change, readPlaybook()) || verdict(change, readResult(change.id, session.shop), readPlaybook()) !== "ready"))
+        throw new Refused(409, "This change has no good test for the text as it is now. Test it again first.");
+      await owner.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, true, 1)", [session.shop, session.actor, session.role, `playbook_${answer}`, JSON.stringify({ change: change.id, part: change.part })]);
+      decide(change, answer);
+      return { ok: true };
+    } finally { deciding = false; }
   },
 
   // The kept sessions, newest first. ?q= searches the questions and answers.
