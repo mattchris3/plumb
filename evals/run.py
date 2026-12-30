@@ -111,6 +111,9 @@ def score(case, expected, answer, tool_lines):
     for word in case.get("says", []):
         if not any(way.strip().lower() in text for way in word.split("|")):
             wrong.append(f'does not say "{word}"')
+    for phrase in case.get("never", []):
+        if whole(text.replace("’", "'"), phrase.lower()):
+            wrong.append(f'says "{phrase}"')
     if case.get("tool") and not any(f"[tool] {case['tool']} " in line for line in tool_lines):
         wrong.append(f"did not call {case['tool']}")
     if case.get("refused") and not any(line.rstrip().endswith("(refused)") for line in tool_lines):

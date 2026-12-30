@@ -492,7 +492,18 @@ export const EN = {
   },
 
   data: { title: "Data" },
-  settings: { title: "Setup", soon: "Delivery time, warning line, tax basis and data sources, set up by answering plain questions. Not built yet." },
+  settings: {
+    title: "Setup", question: "How long does a delivery take?", sub: "Count from the day you place an order until the goods are in your shop. If it varies, use the usual time.",
+    days: (n) => `${n} ${n === "1" ? "day" : "days"}`, unit: "days",
+    means: (days, covers, warn) => `Plumb suggests enough to last the ${days}-day delivery and ${covers} days after it. It warns you when an item has ${warn} days of stock left or less.`,
+    changed: (from, when) => `Changed from ${from} days on ${when}.`, putBack: (from) => `Put it back to ${from} days`,
+    pick: "Try another time", quick: [[7, "1 week"], [14, "2 weeks"], [21, "3 weeks"], [30, "1 month"], [42, "6 weeks"]],
+    range: (least, most) => `Type a whole number of days from ${least} to ${most}.`, working: "Working out what would change…",
+    would: (now, then) => `If you change it from ${now} to ${then} days`, fromTo: (a, b) => `${a} → ${b}`, same: (n) => `stays ${n}`,
+    toOrder: "Items to order", urgent: "Items that would run out before a new delivery", warn: "Days of stock left when Plumb warns you",
+    orders: "Suggested orders that change most", noOrders: "No suggested order changes.", none: "none", atLeast: "at least ", more: (n) => `and ${n} more`,
+    use: (n) => `Use ${n} days`, ownerOnly: "Only the owner can change this.",
+  },
 
   imports: {
     progress: {

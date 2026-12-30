@@ -2052,8 +2052,58 @@ const TREE = {
     files: { icon: "⊡", pages: { sources: filesPage, learned: learnedPage, loads: list("loads") } },
     suggestions: { icon: "⬡", pages: { open: roomsPage, decided: () => suggestionsPage("decided") } },
   } },
-  settings: { icon: "⚙", page: () => el("div", { class: "detail" }, el("div", { class: "detailTitle" }, S.settings.title), el("div", { class: "detailSub" }, S.settings.soon)) },
+  settings: { icon: "⚙", page: setupPage },
 };
+
+/** Setup: how long the supplier takes. The owner picks a number, sees what it would change, and only then says yes. */
+function setupPage() {
+  const D = S.settings, box = el("div", {}, el("p", { class: "quiet" }, "…"));
+  let asked = 0;       // the newest preview asked for, so a slower, older one is not drawn over it
+  const load = async () => {
+    const now = await api("/api/delivery");
+    const result = el("div", { class: "whatIf", "aria-live": "polite" });
+    const field = el("input", { type: "number", inputmode: "numeric", min: now.least, max: now.most, step: "1", value: now.days, "aria-label": D.question });
+    const save = async (what, button) => {
+      button.disabled = true;
+      try { await api("/api/delivery", what); } catch (error) { button.disabled = false; result.replaceChildren(el("p", { class: "act" }, error.message)); return; }
+      counted.clear(); suggested = null;
+      shop = await api("/api/shop").catch(() => shop);
+      await load().catch((error) => box.replaceChildren(el("p", { class: "act" }, error.message)));
+    };
+    const look = async () => {
+      const mine = ++asked, days = Number(field.value);
+      for (const b of quick.children) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === days));
+      if (field.value !== "" && days === now.days) { result.replaceChildren(); return; }
+      if (!field.value || !Number.isInteger(days) || days < now.least || days > now.most) { result.replaceChildren(el("p", { class: "quiet" }, D.range(now.least, now.most))); return; }
+      result.replaceChildren(el("p", { class: "quiet" }, D.working));
+      let p;
+      try { p = await api(`/api/delivery?days=${days}`); } catch (error) { if (mine === asked) result.replaceChildren(el("p", { class: "act" }, error.message)); return; }
+      if (mine !== asked) return;
+      const count = (label, a, b) => el("li", {}, el("span", {}, label), el("b", {}, a === b ? D.same(number(a)) : D.fromTo(number(a), number(b))));
+      const amount = (n, c) => n === null ? D.none : `${c.at_least ? D.atLeast : ""}${qty(n, c.unit)}`;
+      const yes = el("button", { type: "button", class: "btn primary", on: { click: () => save({ days }, yes) } }, D.use(number(days)));
+      result.replaceChildren(...[el("h3", {}, D.would(number(now.days), number(days))),
+        el("ul", { class: "wordList" }, count(D.toOrder, p.now.to_order, p.then.to_order), count(D.urgent, p.now.urgent, p.then.urgent), count(D.warn, p.now.warn, p.then.warn)),
+        p.changed ? el("h3", {}, D.orders) : el("p", { class: "quiet" }, D.noOrders),
+        p.changed ? el("ul", { class: "wordList" }, p.changes.map((c) => el("li", {}, el("span", {}, el("a", { href: `#item/${encodeURIComponent(c.item)}` }, c.item_name)), el("b", {}, D.fromTo(amount(c.now, c), amount(c.then, c)))))) : null,
+        p.changed > p.changes.length ? el("p", { class: "quiet" }, D.more(number(p.changed - p.changes.length))) : null,
+        yes].filter(Boolean));
+    };
+    let wait;
+    field.addEventListener("input", () => { clearTimeout(wait); asked++; result.replaceChildren(); wait = setTimeout(look, 400); });
+    const quick = el("div", { class: "chips" }, D.quick.map(([days, name]) => el("button", { type: "button", "data-days": days, "aria-pressed": String(days === now.days), on: { click: () => { field.value = days; look(); } } }, name)));
+    const back = now.last && now.mayChange ? el("button", { type: "button", class: "link", on: { click: () => save({ back: true }, back) } }, D.putBack(number(now.last.from))) : null;
+    box.replaceChildren(...[
+      el("p", { class: "bigSet" }, D.days(number(now.days))),
+      el("p", { class: "whyText" }, D.means(number(now.days), number(now.covers), number(now.warn))),
+      now.last ? el("p", { class: "quiet" }, D.changed(number(now.last.from), stamp(now.last.at)), " ", back) : null,
+      now.mayChange ? el("div", { class: "setDays" }, el("h3", {}, D.pick), quick, el("label", {}, field, D.unit)) : el("p", { class: "quiet" }, D.ownerOnly),
+      result].filter(Boolean));
+  };
+  load().catch((error) => box.replaceChildren(el("p", { class: "act" }, error.message)));
+  return el("div", { class: "detail" }, el("div", { class: "detailTitle" }, D.question), el("div", { class: "detailSub" }, D.sub), box);
+}
+
 // The lists whose size is the figure on a card.
 const COUNTED = { "running-out": "running_out", "not-selling": "not_selling", "selling-more": "selling_more", "selling-less": "selling_less",
                   "not-adding-up": "not_adding_up", adjusted: "adjusted",

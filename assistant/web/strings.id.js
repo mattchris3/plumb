@@ -473,7 +473,18 @@ export const ID = {
   },
 
   data: { title: "Data" },
-  settings: { title: "Penyiapan", soon: "Waktu pengiriman, batas peringatan, dasar pajak, dan sumber data, diatur lewat pertanyaan sederhana. Belum tersedia." },
+  settings: {
+    title: "Penyiapan", question: "Berapa lama pengiriman dari supplier?", sub: "Hitung dari hari Anda memesan sampai barang tiba di toko. Kalau tidak selalu sama, pakai waktu yang biasanya.",
+    days: (n) => `${n} hari`, unit: "hari",
+    means: (days, covers, warn) => `Saran pesanan dari Plumb cukup untuk ${days} hari pengiriman dan ${covers} hari sesudahnya. Plumb memberi peringatan saat stok barang tinggal cukup untuk ${warn} hari atau kurang.`,
+    changed: (from, when) => `Diubah dari ${from} hari pada ${when}.`, putBack: (from) => `Kembalikan ke ${from} hari`,
+    pick: "Coba waktu lain", quick: [[7, "1 minggu"], [14, "2 minggu"], [21, "3 minggu"], [30, "1 bulan"], [42, "6 minggu"]],
+    range: (least, most) => `Ketik angka bulat dari ${least} sampai ${most} hari.`, working: "Menghitung apa yang akan berubah…",
+    would: (now, then) => `Jika diubah dari ${now} menjadi ${then} hari`, fromTo: (a, b) => `${a} → ${b}`, same: (n) => `tetap ${n}`,
+    toOrder: "Barang yang perlu dipesan", urgent: "Barang yang akan habis sebelum kiriman baru tiba", warn: "Sisa hari stok saat Plumb memberi peringatan",
+    orders: "Saran pesanan yang paling berubah", noOrders: "Tidak ada saran pesanan yang berubah.", none: "tidak ada", atLeast: "minimal ", more: (n) => `dan ${n} lainnya`,
+    use: (n) => `Pakai ${n} hari`, ownerOnly: "Hanya pemilik yang bisa mengubah ini.",
+  },
 
   imports: {
     progress: {
@@ -680,6 +691,10 @@ const SENTENCES = [
   // when there is no answer
   [/^Ask Plumb declined to answer that question\.$/, () => "Tanya Plumb tidak bisa menjawab pertanyaan itu."],
   [/^Plumb had no answer that time\. Please ask again\.$/, () => "Plumb belum punya jawaban kali ini. Silakan tanya lagi."],
+  [/^Only the owner can change the delivery time\.$/, () => "Hanya pemilik yang bisa mengubah waktu pengiriman."],
+  [/^Give a whole number of days from (\d+) to (\d+)\.$/, (_, a, b) => `Isi angka bulat dari ${a} sampai ${b} hari.`],
+  [/^Plumb is busy with your data\. Try again in a moment\.$/, () => "Plumb sedang memproses data Anda. Coba lagi sebentar lagi."],
+  [/^Plumb has no data for this shop yet\. Bring it in first\.$/, () => "Belum ada data untuk toko ini. Masukkan datanya dulu."],
   [/^Say which subject\.$/, () => "Sebutkan hal yang mana."],
   [/^Only the owner can teach Plumb a word\.$/, () => "Hanya pemilik yang bisa mengajari Plumb istilah baru."],
   [/^Only the owner can take a word back\.$/, () => "Hanya pemilik yang bisa menghapus istilah."],

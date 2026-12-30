@@ -107,6 +107,9 @@ This is an early version. Everything below runs on made-up data that ships with 
 - The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once
   whether to remember it. Only the owner's tap saves it (`plumb.shop_notes`), it stays with that shop, and it can be
   taken back under What Plumb learned. A word decides which item a question is about. It never changes a figure.
+- The supplier's delivery time (`assistant/src/delivery.ts`): the owner sets it on the Setup page. Before saving, the page
+  shows which orders would change and by how much, worked out by the same views with the new number in place and then taken
+  back. The warning line keeps its distance to it. Every change is in the audit log and can be put back.
 - What someone sees first (`assistant/src/order.ts`): when they type questions about one subject on three different days in a
   month, the suggestion for the subject they ask about most moves to the front for them. The page says why, and one tap puts it back. Only this changes without
   asking: no suggestion is left out, no figure changes, and an answer keeps the usual order. Tapped questions do not count,

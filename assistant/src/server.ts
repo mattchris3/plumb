@@ -19,6 +19,7 @@ import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { aiError, aiFor } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
+import { change, current, lastChange, LEAST_DAYS, MOST_DAYS, preview, readDays } from "./delivery.js";
 import { ASKED_HOW } from "./needs.js";
 import { askedLately, enoughDays, firstFor, fixedFor, LOOK_BACK_DAYS, SERVES } from "./order.js";
 import { clash, itemsOf, MAX_WORDS, tidyWord } from "./words.js";
@@ -166,7 +167,7 @@ async function sessionOne(id: string) {
  *  next answer's numbers are traced. Returns null when there is no such conversation for this person. */
 async function resume(id: string): Promise<Conversation | null> {
   const { rows } = await owner.query(
-    `select id, question, answer from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
+    `select id, question, answer, at::text from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
   if (!rows.length) return null;
   const talk = newConversation();
   for (const r of rows) {
@@ -177,6 +178,7 @@ async function resume(id: string): Promise<Conversation | null> {
   const noted = await owner.query("select * from plumb.needs where shop = $1 and answer_id = any($2)", [session.shop, rows.map((r) => r.id)]).then((x) => x.rows, () => []);
   talk.needs = rows.flatMap((r) => noted.filter((n) => n.answer_id === r.id).map((n) => ({ question: r.question, need: { need: n.need, result: n.result, reason: n.reason, missing: n.missing, by: n.labelled_by } })));
   talk.turn = rows.length;
+  talk.settingSeen = (await lastChange(owner, session.shop, rows.at(-1).at).catch(() => undefined))?.id;
   return talk;
 }
 
@@ -465,6 +467,11 @@ class Refused extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** Someone else is writing the same settings, or a load is running: say so instead of showing the database's words. */
+const busy = (error: { code?: string }): never => {
+  throw ["55P03", "40001", "40P01"].includes(error.code ?? "") ? new Refused(409, "Plumb is busy with your data. Try again in a moment.") : error;
+};
+
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   // A page on another site cannot send JSON here without the browser asking first, and nothing here says yes.
   if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new Refused(415, "Send JSON.");
@@ -496,6 +503,24 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     return { lines: first ? [...lines.filter((l) => l.list === first.list), ...lines.filter((l) => l.list !== first.list)] : lines, first };
   },
 
+  // The supplier's delivery time. Everyone may see it. With ?days=21 the owner sees what would change; nothing is saved.
+  "GET /api/delivery": async (_req, url) => {
+    const now = await current(owner, session.shop);
+    if (!now) throw new Refused(404, "Plumb has no data for this shop yet. Bring it in first.");
+    if (!url.searchParams.has("days")) return { ...now, least: LEAST_DAYS, most: MOST_DAYS, mayChange: session.role === "owner" };
+    if (session.role !== "owner") throw new Refused(403, "Only the owner can change the delivery time.");
+    const days = readDays(url.searchParams.get("days"));
+    if (days === null) throw new Refused(400, `Give a whole number of days from ${LEAST_DAYS} to ${MOST_DAYS}.`);
+    return preview(owner, session.shop, days).catch(busy);
+  },
+  "POST /api/delivery": async (req) => {
+    if (session.role !== "owner") throw new Refused(403, "Only the owner can change the delivery time.");
+    const input = await body(req), to = input?.back === true ? "back" : readDays(input?.days);
+    if (to === null) throw new Refused(400, `Give a whole number of days from ${LEAST_DAYS} to ${MOST_DAYS}.`);
+    await change(owner, session.shop, session.actor, to).catch(busy);
+    return { ok: true };
+  },
+
   // What this person asked about lately and what they put back, for What Plumb learned.
   "GET /api/order": async () => {
     const [asked, fixed] = await Promise.all([askedLately(owner, session.shop, session.actor, session.role), fixedFor(owner, session.shop, session.actor)]).catch(() => [[], []] as [[], []]);
@@ -523,6 +548,10 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const talk = conversations.get(asked) ?? (asked ? await resume(asked) : null) ?? newConversation();
     const id = talk.turn > 0 || conversations.has(asked) ? asked : randomUUID();
     remember(conversations, id, talk);
+    // The delivery time may have changed since the last answer here, also through another window or before a restart.
+    const changed = await lastChange(owner, session.shop).catch(() => undefined);
+    if (changed && talk.turn > 0 && changed.id !== talk.settingSeen) talk.notice = `The owner has set the delivery time to ${changed.to} days. Order quantities, statuses and days given earlier in this conversation are out of date: call the tools again before giving any.`;
+    talk.settingSeen = changed?.id;
     const language = input.language === "id" ? "id" : "en";
     const a = await answer(ai, session, talk, question, language);
     const token = randomUUID();

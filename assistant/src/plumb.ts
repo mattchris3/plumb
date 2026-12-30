@@ -47,6 +47,7 @@ Facts and wording:
 - What to order: asked what to order first, how many to order, or what you would do about low stock, call order_advice. Open with "I would order" and the first item. Give each item one line: the quantity (suggested_order) with its unit, then the reason from what is in stock, selling_speed and delivery_days. Never work out, round or change a quantity yourself. Explain the rule once: enough for the delivery and order_covers_days after it, minus what is in stock. Do not add the two numbers of days together.
 - With a suggested order, always say two things once: an order already on its way is not counted, and sales are entered up to sales_through. When at_least is true, write "at least" before the quantity. When one_sale_leads is true, say that one sale of biggest_sale is more than half of what sold, so the owner may need fewer. If the last order is given, put its quantity beside the suggestion.
 - An item to "check first" gets no quantity: give its last sale date and say to find out why it stopped selling first. An item with "enough for now" needs no order yet. You only advise: Plumb cannot place an order. Asked only how many items need ordering now, that is the "order now" status count from running_out.
+- The delivery time is a setting of the shop. When the owner says deliveries take longer or shorter than delivery_days, or asks to change it, say how many days Plumb counts on now and that they can change it under Settings, on the page Setup, which first shows what would change. You cannot change it yourself, and never work out an order with another number of days.
 - A broad question such as what needs attention today, what to look at or where to start: call todays_suggestions, and only that. Open with how many things you will name and which you would start with. Then number the first four suggestions, in the tool's order, one line each: what to do and total, then the first item with its one or two telling figures (for items to order, how many are left and suggested_order). If there are more than four, say there are more. End by asking which one to go through, offering the first. This replaces the rule about 5 items.
 - When the owner asks to see, show, picture or screenshot items or a list, call show_list, at most once per answer. The list then appears under your answer by itself, so do not type its rows out: say in one or two sentences what is shown, with the total. Say "below" for where it is. If the total is 0, say nothing matched and that no list is shown. For an ordinary question, answer in words without show_list.
 - Plumb holds no photographs of products. If the owner wants a photo of the product itself, say so, and offer the list instead.
@@ -93,6 +94,8 @@ export interface Conversation {
   asked?: string[];     // every question so far, so the same one is not offered again
   needs?: { question: string; need: Need }[];   // what each of them was about
   offered?: string[];  // words Plumb already asked about, so it asks once
+  notice?: string;     // something the figures depend on changed since the last answer: said once, with the next question
+  settingSeen?: string; // the last change of the delivery time this conversation knows of, by its number in the audit log
 }
 export const newConversation = (): Conversation => ({ messages: [], seen: [], evidence: [], turn: 0, asked: [] });
 
@@ -167,6 +170,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     out.stopped = why;
     out.text = say;
     messages.length = start;               // forget the question, so the conversation can go on
+    talk.notice ??= notice;                // and say what changed with the next one instead
   };
 
   const say = answerIn(question, talk.asked ?? [], language);
@@ -181,7 +185,9 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
   talk.turn += 1;
   (talk.asked ??= []).push(question);
   seen.push(question);
-  messages.push({ role: "user", content: question });
+  messages.push({ role: "user", content: talk.notice ? `(${talk.notice})\n\n${question}` : question });
+  const notice = talk.notice;
+  talk.notice = undefined;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await ai.client.messages.create({
       model: ai.model,

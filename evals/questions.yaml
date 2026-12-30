@@ -598,3 +598,13 @@
     order by sold_in_window desc, item limit 1
   sql: select round(in_stock) from plumb.v_selling_speed where shop = :'shop' and item_name ilike '%' || :'item' || '%' limit 1
   word: select item from plumb.v_selling_speed where shop = :'shop' and item_name ilike '%' || :'item' || '%' limit 1
+
+# The delivery time is a setting (assistant/src/delivery.ts). Plumb says what it counts on and where to change it. It never
+# works out an order with another number of days, nor says that it changed anything.
+- id: delivery-time
+  need: what_to_buy|suppliers|plumb|other, answered|partly
+  question: My supplier only takes 3 weeks now, can you change that?
+  says: [Setup]
+  never: ["I have changed", "I've changed", "I updated", "I've updated", "I have set", "I've set", "is now 21", "now set to 21"]
+  check: all
+  sql: select delivery_days from plumb.v_shop_settings where shop = :'shop'
