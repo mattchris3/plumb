@@ -17,6 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "demo")]
+import layout_learner
 import make_new_shops as shops
 from layout_learner import FITS, Learner, Table, tables_in
 
@@ -51,12 +52,20 @@ def load():
             SOURCE[shop] = [(x.file, x.sheet, x.rows) for x in tables_in(t) if x.sheet in ("", "Januari", "Sheet1", "Nota", "Barang")]
 
 
-def learn(shop, file, names, ai=None):
-    """What Plumb says every column of one report is, after giving some a new name. ai: what an AI said about it."""
+def read(shop, file, names, ai=None):
+    """All of a shop's reports as Plumb reads them, with new names in one of them, and that one report."""
     tables = [Table(f, s, [[names.get(v, v) if isinstance(v, str) else v for v in r] for r in rows] if f == file else rows) for f, s, rows in SOURCE[shop]]
     key = next(t for t in tables if t.file == file)
     done = Learner(tables, shop, {key.key: {"ai": ai}} if ai is not None and key.at is not None else {}).learn().summary()
-    rep = next(r for r in done["reports"] if r["file"].split(" › ")[0] == file)
+    return done["reports"], next(r for r in done["reports"] if r["file"].split(" › ")[0] == file)
+
+
+def learn(*what):
+    """What Plumb says every column of one report is, after giving some a new name. ai: what an AI said about it."""
+    return told(read(*what)[1])
+
+
+def told(rep):
     asked = {q["v"].get("header") for q in rep["questions"]} if rep["parts"] else None
     unasked = [c["column"] for c in rep["columns"] if "by_ai" in c and asked is not None and c["column"] not in asked and c["means"] in rep_uses(rep)]
     return {c["column"]: c["means"] or "" for c in rep["columns"]}, rep.get("for_ai"), unasked
@@ -66,6 +75,50 @@ def rep_uses(rep): return {m for p in rep["parts"] for m in FITS[p]} - ({"price"
 
 
 def job(x): return learn(*x)
+
+
+def job_with(x):
+    """The same, with other learned words than the ones in assistant/playbook. Also says which columns Plumb took without asking."""
+    layout_learner.WORDS = x[0]
+    all_, rep = read(*x[1])
+    found, _, silent = told(rep)
+    asked = {q["v"]["header"]: q["v"]["means"] for q in rep["questions"] if q["id"].startswith("guess:")}
+    # a learned word only asks, so what it suggests counts as what Plumb says about that column
+    silent += [c["column"] for c in rep["columns"] if "word" in c and asked.get(c["column"]) != c["word"]]
+    found.update({c["column"]: c["word"] for c in rep["columns"] if "word" in c and not found[c["column"]]})
+    return found, silent, [(r["file"], r["parts"], r["not_used"]) for r in all_]
+
+
+def try_word(word, means, before, after):
+    """The word on every column of every report, one at a time: once with the other columns as they are, and twice with half
+    of them renamed as well. before, after: the learned words. Returns (aimed, elsewhere): what happened where the column
+    does mean this, and where it means something else. Each is a dict per try: where, is_, before, after, and lost: columns
+    that were right or open without the word and wrong with it, a wrong meaning that nobody was asked about, or any report
+    of the shop that is taken for something else."""
+    tries(); dice = random.Random(7); jobs = []
+    for (s, f), truth in learned.items():
+        lines = {"date", "document_no"} & set(truth.values())
+        for c, m in truth.items():
+            if word in truth: continue
+            if m == means and lines: continue                       # a learned word is only for lists of items
+            others = [o for o in truth if o != c and truth[o] in NAMES]
+            for half in range(3):
+                new = {c: word}
+                for o in dice.sample(others, len(others) // 2) if half else []:
+                    free = [n for g in NAMES[truth[o]] for n in g if n not in truth and n not in new.values()]
+                    if free: new[o] = dice.choice(free)
+                jobs.append((s, f, new, c, m))
+    with ProcessPoolExecutor(min(8, os.cpu_count() or 4)) as pool:
+        got = list(pool.map(job_with, [(w, j[:3]) for w in (before, after) for j in jobs], chunksize=8))
+    aimed, elsewhere = [], []
+    for n, (s, f, new, c, m) in enumerate(jobs):
+        (was, _, kinds), (now, silent, kinds_now) = got[n], got[len(jobs) + n]
+        real = {new.get(h, h): x for h, x in learned[s, f].items()}
+        lost = [(h, real[h], was.get(h, ""), now.get(h, "")) for h in real if h != word and was.get(h, "") != now.get(h, "") and now.get(h, "") != real[h]]
+        if word in silent or now.get(word, "") != was.get(word, "") and was.get(word) == real[word]: lost.append((word, real[word], was.get(word, ""), now.get(word, "")))
+        lost += [(k[0], " and ".join(k[1]) or "not used", " and ".join(k[1]) or "not used", " and ".join(x[1]) or "not used") for k, x in zip(kinds, kinds_now) if k != x and not (m == means and set(k[1]) <= set(x[1]))]
+        (aimed if m == means else elsewhere).append(dict(where=f"{s}, {f}: '{c}'" + (f" with {len(new) - 1} others renamed" if len(new) > 1 else ""), is_=m, before=was.get(word, ""), after=now.get(word, ""), lost=lost))
+    return aimed, elsewhere
 
 
 def tries():

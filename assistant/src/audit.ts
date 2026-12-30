@@ -69,7 +69,7 @@ export async function auditAnswer(ai: Ai, question: string, evidence: string[], 
     system: SYSTEM,
     content: `The owner asked:\n${question}\n\nWhat the tools returned in this conversation (each line: tool, input, result):\n` +
              `${evidence.join("\n") || "(no tool was called)"}\n\nThe answer to audit:\n${answer}${language === "id" ? "\n\nWrite each \"why\" in Indonesian." : ""}`,
-    schema: SCHEMA, effort: "low", maxTokens: 8000,
+    schema: SCHEMA, maxTokens: 8000,
   });
   if (!said) return { verdict: "cannot tell", problems: [], ...usage };
   // DeepSeek does not guarantee the shape, so anything that does not fit counts as no verdict

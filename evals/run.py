@@ -25,8 +25,7 @@ forbidden call was refused. What it does not mean:
   - that everything else in the answer is right. For that, the report lists every number in an answer
     that does not appear in a tool result ("numbers to check by hand"), and answers over 120 words.
 
-Needs psql, pyyaml, Node, and DATABASE_URL, READER_DATABASE_URL and the key of the AI that
-answers for this shop (ANTHROPIC_API_KEY or DEEPSEEK_API_KEY, see assistant/src/ai.ts) in .env.local.
+Needs psql, pyyaml, Node, and DATABASE_URL, READER_DATABASE_URL and DEEPSEEK_API_KEY in .env.local.
 """
 import datetime as dt, json, os, re, subprocess, sys, time
 import yaml

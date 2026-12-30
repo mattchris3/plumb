@@ -212,6 +212,12 @@ export const EN = {
     end: "Your folder is done.", endNote: "Files that were not needed were not kept. Your own folder was not changed.", seeProgress: "See what Plumb has now",
   },
 
+  // Whatever waits for a person has its own page, with a bar that shows how much is done.
+  todo: {
+    title: "Suggestions", open: "Open", waits: (n) => n === 1 ? "1 thing needs your answer." : `${n} things need your answer.`, done: (n, all) => `${n} of ${all} done`,
+    allDone: "All done. Nothing is waiting for you.", nothing: "Nothing is waiting for you.", finished: "Done",
+  },
+
   // Reports of a new shop: Plumb proposes what each column is, and a person looks it over once.
   learn: {
     offer: { title: (n) => n === 1 ? "Plumb has not seen this report before" : "Plumb has not seen these reports before", why: "It has worked out what each column is. Look it over once, and from then on Plumb reads them by itself.", go: "Show me", skip: "Go on without them" },
@@ -228,10 +234,12 @@ export const EN = {
     aside: { private: "About a person, so it is never read", note: "A note", counter: "Only counts the lines", tax: "Tax", discount: "Discount", due: "Due date", cost: "Purchase price, stays out of Plumb", price: "Price per piece, only used to check the total", amount: "Total of the line, stays out of Plumb", value: "Value of the stock, stays out of Plumb", supplier: "Supplier", supplier_code: "Supplier's code", barcode: "Barcode", category: "Category", stock_qty: "Stock" },
     refused: (what) => `This column cannot be "${what}". What is in it does not fit.`,
     // Columns Plumb cannot place, and what the AI may say about them.
+    instead: (h) => `No, it is "${h}"`,
+    toReports: "Back to the reports", seeReport: "See the report", toCheck: "Check the reports", change: "Change", changeIt: (asks) => `Change the answer to: ${asks}`, rereading: "Reading the reports again with your answer…",
+    confirmed: (n, all) => `${n} of ${all} reports confirmed`,
     ai: { title: (n) => n === 1 ? "Plumb does not know what 1 column is" : `Plumb does not know what ${n} columns are`, how: "The AI can suggest an answer. You still decide.", ask: "Ask the AI", asking: "Asking the AI",
       sees: "What the AI sees", seesWhy: "Only this: the names of the columns, and four lines with every letter and digit hidden.", said: (why) => `The AI suggests this. ${why}`.trim(),
       refused: (what) => `The AI said "${what}", but that does not fit with the rest of the report.`, none: "The AI could not tell what the other columns are either." },
-    more: (n) => n === 1 ? "One more question after this." : `${n} more questions after this.`,
     // Every question: what is asked, and why when it helps.
     ask: {
       guess: { date: (h) => [`Is "${h}" the day of the sale or purchase?`], document_no: (h) => [`Is "${h}" the invoice or receipt number?`], item_code: (h) => [`Is "${h}" the code of the item?`], item_name: (h) => [`Is "${h}" the name of the item?`],
@@ -241,7 +249,7 @@ export const EN = {
       decimal: (v) => [`Is ${v.example} in this report one thousand five hundred?`], dates: () => ["Is 03/04/2026 in this report the 3rd of April?"],
       date: () => ["Which column says the day of each line?", "Without it Plumb cannot use this report."], quantity: () => ["Which column has the number of pieces?", "Without it Plumb cannot use this report."],
       opening: () => ["Which column has the stock at the start?", "Without it Plumb cannot use this report."], closing: () => ["Which column has the stock at the end?", "Without it Plumb cannot use this report."],
-      movement: (v) => ["The movements do not add up to the closing stock", `They do for ${v.good} of ${v.all} items. Is one of the columns below something else?`],
+      movement: (v) => ["The movements do not add up to the closing stock", `They do for ${v.good} of ${v.all} items. Is one of its columns something else?`],
       names_as_codes: () => ["This list has no codes. May Plumb use the names instead?", "Every name has to stay the same in later reports."], twice: (v) => [v.n === 1 ? `Code ${v.example} is in the list twice. Which line is right?` : `${v.n} codes are in the list more than once, such as ${v.example}. Which line is right?`],
       kind: (v) => [`Is "${v.value}" something you keep in stock?`], services: () => ["Are there services in this list, such as delivery or installation?", "Services are not counted as stock."],
       price: () => ["Which column has the selling price?"], category: () => ["Which column has the category?"], supplier: () => ["Which column has the supplier?"], document_no: () => ["Which column has the invoice or receipt number?"], amount: () => ["Which column has the money for the whole line?"],
@@ -447,7 +455,7 @@ export const EN = {
   },
 
   accuracy: {
-    title: "Accuracy",
+    title: "Accuracy", backHere: "Back to Accuracy",
     about: "How right Ask Plumb has been. The test score comes from fixed questions with known answers. Everything else comes from the real questions asked in this shop.",
     cards: {
       test: "Test score", noRun: "No run yet", noRunNote: "Run python3 evals/run.py for this shop",
@@ -459,9 +467,13 @@ export const EN = {
     },
     of: (a, b) => `${a} of ${b}`, percent: (a, b) => `${Math.round((100 * a) / b)}%`,
     changes: {
-      title: "Changes to how Plumb talks", about: "Each one is a single line in Plumb's instructions, for every shop. It is tried on every test question first, and it goes in only when you say yes.",
+      title: "Changes to Plumb", inUseTitle: "Changes in use", about: "Each one is a single line, for every shop. It is tested first, and it goes in only when you say yes.",
       suggested: (n) => `Plumb suggests this after ${n} answers. It goes to every shop, and it is public once you commit it, so check that it names no person, shop or item.`, since: (s) => `In the ${s.days} days since: ${s.after} times. In the ${s.before_days} days before: ${s.before}.`,
-      parts: { talking: "How Plumb talks", nextQuestions: "Suggested next questions" },
+      parts: { talking: "How Plumb talks", nextQuestions: "Suggested next questions", columnWords: "Words for columns in files" },
+      word: (word, means) => `"${word}" means: ${means}`, wordWhy: "Someone here told Plumb this about a column in a file. With your yes, Plumb suggests it by itself in any shop's item list, and still asks. The word is public once you commit it, so check that it names no person, shop or item.",
+      wordNotes: { untested: "Try it first. Plumb puts this word on every column of three made-up shops, also where it does not belong, and reads them with and without it. No AI is used.", old: "The program that reads files changed after this test. Try it again.", broke: "A column that was right came out wrong, so this one stays out.", no_help: "Nothing broke, but the word did not help Plumb recognise the column." },
+      wordScore: (r) => `Where a column does mean this, Plumb recognised it ${r.before} of ${r.questions} times without the word and ${r.after} of ${r.questions} with it. On a column that means something else, tried ${r.elsewhere} times, ${r.broke.length ? "something went wrong" : "nothing went wrong"}${r.asked ? `, and Plumb asked about it ${r.asked} times` : ""}.`, wordYours: "The test shows the word does no harm. Only you know whether it really means this.", wordTested: (when) => `Tried ${when} on made-up shops`, became: (before, after) => `was ${before}, now ${after}`, open: "not recognised",
+      tryIt: "Try it", trying: "Trying, about a minute…", wordInUse: "Plumb uses it from the next file. Commit the assistant/playbook folder to keep it.",
       add: "New line", out: "Line that goes", why: "Why",
       states: { untested: "Not tested yet", old: "Test it again", broke: "Breaks an answer", no_help: "Does not help", wrong: "Cannot be used", ready: "Ready for you", yes: "In use", no: "Turned down", back: "Taken back" },
       notes: { untested: "Run this in Terminal, then open this page again.", old: "Plumb's instructions changed after this test. Run it again in Terminal.", broke: "A question that was right came out wrong, so this one stays out.",
@@ -471,13 +483,13 @@ export const EN = {
       yes: "Use it", no: "Leave it", back: "Take it back", inUse: "Plumb uses it from the next question. Commit the assistant/playbook folder to keep it.",
     },
     misses: {
-      title: "What keeps going wrong", about: "From the questions people really asked here in the last 90 days: the same miss three times, or one answer marked wrong. Only this shop's page shows them.",
+      title: "What keeps going wrong", aside: "Done with this", about: "From the questions people really asked here in the last 90 days: the same miss three times, or one answer marked wrong. Only this shop's page shows them.",
       needs: { start_of_day: "where to start", item: "one item", what_to_buy: "what to buy", sales: "how sales are going", slow_stock: "what does not sell", records: "whether the records add up", money: "money", suppliers: "suppliers", customers: "customers", plumb: "Plumb itself", other: "something else" },
       kinds: { too_long: "Answers too long to read quickly", asked_back: "Plumb asked back instead of answering", not_whole: "The owner got only part of it, or nothing", asked_again: "The owner had to ask again", marked_wrong: "Marked wrong",
         not_built: "The data is there, but Plumb cannot work it out", not_imported: "Plumb does not hold this kind of data", old_data: "The files stop too early", locked: "Plumb keeps this figure closed" },
       times: (n, when) => `${n} ${n === 1 ? "time" : "times"}, last on ${when}`, asked: "What they asked", missing: "What was missing",
       build: "This needs building. Copy the request and send it to whoever builds Plumb.", read: "Read these. A line about how Plumb talks cannot be tested for this.",
-      copy: "Copy the request", copied: "Copied", suggest: "Suggest a line", thinking: "Thinking…", waits: "A line for this is above.",
+      copy: "Copy the request", copied: "Copied", suggest: "Suggest a line", thinking: "Thinking…",
       request: (kind, need, m) => `${kind} (${need}), ${m.times} times in 90 days.${m.missing.length ? ` Missing: ${m.missing.join("; ")}.` : ""}\nAsked:\n${m.asked.map((a) => `- ${a.question}`).join("\n")}`,
     },
     runs: "Test runs", runsAbout: "Each line is one run of the fixed questions. A pass means the fact that was asked for is in the answer.",
@@ -488,9 +500,9 @@ export const EN = {
     verdicts: { supported: "Supported", not_supported: "Not supported", cannot_tell: "Cannot tell", not_audited: "Not audited" },
     flagsTitle: "What the checks flagged", noFlags: "Nothing flagged so far.",
     weeksTitle: "Real answers by week", weekCols: { week: "Week of", answers: "Answers", clean: "Nothing flagged", wrong: "Marked wrong" },
-    review: "Answers to review", waitingTab: "Waiting", allTab: "All",
+    review: "Answers to review", given: "Answers Plumb gave",
     reviewAbout: "An answer waits here when a check flagged it or someone marked it wrong. Open one to read it and say right or wrong.",
-    none: "Nothing is waiting for a look.", noneAll: "No answers saved yet.",
+    noneAll: "No answers saved yet.",
     cols: { question: "Question", why: "Why it is here", state: "State" },
     states: { right: "Right", wrong: "Wrong", test: "Test", open: "Not looked at" },
     panel: { answer: "Plumb answered", tools: "Tools it called", noTools: "None", checks: "Automatic checks", untraced: "Numbers in no tool result",

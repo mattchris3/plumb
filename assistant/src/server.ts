@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { aiError, aiFor } from "./ai.js";
+import { aiError, plumbAi } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
 import { change, current, lastChange, LEAST_DAYS, MOST_DAYS, preview, readDays } from "./delivery.js";
 import { ASKED_HOW } from "./needs.js";
@@ -28,7 +28,7 @@ import { answer, checkAndSave, judge, newConversation, type Checked, type Conver
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
 import { notice, savedRows, since, suggestLine } from "./notice.js";
-import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict } from "./playbook.js";
+import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict, wordChange, wordOf } from "./playbook.js";
 import { shortNames } from "./names.js";
 import { FAMILY_MIN, LISTS, OTHER } from "./lists.js";
 
@@ -46,10 +46,10 @@ const session: Session = {
 if (session.role !== "owner" && session.role !== "staff") throw new Error("--role must be owner or staff");
 const port = Number(options["--port"] ?? 4173);
 
-let deciding = false, suggesting = false;
+let deciding = false, suggesting = false, testing = false;
 const DEVELOPER = existsSync(join(WEB, "..", "..", ".git"));      // the copy a person commits from
 
-const ai = aiFor(session.shop);
+const ai = plumbAi();
 const owner = ownerPool();
 const conversations = new Map<string, Conversation>();
 const checks = new Map<string, Checked | "pending">();
@@ -120,8 +120,8 @@ const logSession = (tool: string, input: object, rows: number) => reader.query("
 
 /** What names something of this shop's own: it never goes into a file for every shop. */
 async function shopNames(): Promise<string[]> {
-  const { rows } = await owner.query("select item_name, item_code from plumb.v_items where shop = $1", [session.shop]);
-  return [session.shop, ...rows.flatMap((r) => [r.item_name, r.item_code])].filter(Boolean);
+  const { rows } = await owner.query("select item_name as name from plumb.v_items where shop = $1 union select item_code from plumb.v_items where shop = $1 union select supplier from plumb.purchases where shop = $1", [session.shop]);
+  return [session.shop, ...rows.map((r) => r.name)].filter(Boolean);
 }
 async function sessionList(q: string) {
   const params: string[] = who();
@@ -392,7 +392,7 @@ async function sortFolder(dir: string, leave: string[]): Promise<Sorted> {
 // ---------------------------------------------------------------- Reports of a new shop
 // layout_learner.py proposes what each column of an unknown report is. A person corrects or confirms it once, sees
 // the figures it gives, and then the recipe is saved in recipes/private, which never reaches the public repo.
-interface Draft { reports: { key: string; file: string; same_as: string; parts: string[]; questions: unknown[]; for_ai?: Packet | null }[]; parts: string[] }
+interface Draft { reports: { key: string; file: string; same_as: string; parts: string[]; questions: unknown[]; for_ai?: Packet | null; columns: { column: string; means: string | null; new_word?: boolean }[] }[]; parts: string[] }
 
 /** The recipe a new layout can be added to: none yet, or one this shop confirmed here. One written by hand is left alone. */
 async function learnable(): Promise<{ can: boolean; base: string }> {
@@ -668,7 +668,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
        from plumb.answers where shop = $1 group by 1 order by 1 desc limit 12`, [session.shop]);
     const { rows } = await owner.query(
       `select id, at, actor, role, turn, question, answer, tool_calls, flags, untraced, verdict, note, eval_id, audit
-       from plumb.answers where shop = $1 ${all ? "" : `and ${waiting}`} order by id desc limit 200`, [session.shop]);
+       from plumb.answers where shop = $1 ${all ? "" : `and ${waiting}`} order by ${all ? "" : "(verdict is null) desc, "}id desc limit 200`, [session.shop]);
     // Test runs are files written by evals/run.py, not rows: a run happens on the command line.
     const folder = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "evals", "reports");
     const mineOnly = `${session.shop.replace(/ /g, "-")}-`;
@@ -696,7 +696,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const changes = readChanges(session.shop);
     // a line that waits or is in use answers the miss; one turned down or taken back leaves room for another
     const misses = notice(rows).map((m) => ({ ...m, line: changes.filter((c) => c.miss === m.key).some((c) => !c.decided || c.decided === "yes") }));
-    return { misses, changes: changes.map((c) => {
+    return { misses, changes: changes.map((c) => ({ ...c, word: c.part === "columnWords" ? wordOf(c.line ?? c.was) : null })).map((c) => {
       if (c.decided) return { ...c, state: c.decided, result: null, may_undo: c.decided === "yes" && !problem(undone(c), partFile(c.part)),
         since: c.decided === "yes" && c.miss ? since(rows, c.miss, c.decided_at!) : null };
       const result = readResult(c.id, session.shop), wrong = problem(c, partFile(c.part), names);
@@ -721,6 +721,20 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       decide(change, answer);
       return { ok: true };
     } finally { deciding = false; }
+  },
+
+  // Try a word for a column: it asks no AI and takes under a minute, so the page can do it.
+  "POST /api/changes/test": async (req) => {
+    if (session.role !== "owner" || !DEVELOPER) throw new Refused(403, "This copy of Plumb cannot change how Plumb talks.");
+    const id = (await body(req))?.id, wanted = readChanges(session.shop).find((c) => c.id === id);
+    if (wanted?.part !== "columnWords" || wanted.decided) throw new Refused(404, "This change is no longer waiting. Open the page again.");
+    if (testing) throw new Refused(409, "Another word is being tried. Wait for that one first.");
+    testing = true;
+    try {
+      const done = await run(["evals/compare.py", wanted.id, session.shop]);
+      if (done.code !== 0) throw new Refused(400, done.out.trim().split("\n").at(-1) || "The test could not run.");
+      return { ok: true };
+    } finally { testing = false; }
   },
 
   // Draft one line against something that keeps going wrong (notice.ts). It only waits: the tests and a person come after.
@@ -972,8 +986,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const draft = JSON.parse(await readFile(join(learned.dir, "draft.json"), "utf8")) as Draft, packet = draft.reports.find((r) => r.key === input.key)?.for_ai;
     if (!packet) throw new Refused(400, "There is nothing to ask about this report.");
     await owner.query("select plumb.log_call($1, $2, 'owner', 'columns_to_ai', $3::jsonb, true, $4)", [session.shop, session.actor, JSON.stringify({ columns: packet.unknown }), packet.unknown.length]);
-    let ai: ReturnType<typeof aiFor> | null = null;
-    try { ai = aiFor(session.shop); return { hints: (await suggestColumns(ai, packet, input.language === "id" ? "id" : "en")).hints, provider: ai.provider }; }
+    try { return { hints: (await suggestColumns(ai, packet, input.language === "id" ? "id" : "en")).hints, provider: ai.provider }; }
     catch (error) { throw new Refused(502, aiError(ai, error)); }
   },
 
@@ -1001,6 +1014,15 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     if (!/^[\p{L}\p{N}_-]+$/u.test(name)) throw new Refused(400, "The shop's name has signs in it that a file name cannot have.");
     const saved = await run(["layout_learner.py", "--save", learned.dir, base || join(REPO, "recipes", "private", `${name}.yaml`), session.actor]);
     if (saved.code !== 0) throw new Refused(400, saved.out.slice(-1500));
+    // A column name a person had to explain is a word Plumb can learn for every shop, once it is tried and approved on
+    // the Accuracy page. It never holds up saving the layout.
+    if (DEVELOPER) try {
+      const names = await shopNames();
+      for (const c of draft.reports.filter((r) => r.parts.length && !r.same_as).flatMap((r) => r.columns)) {
+        const made = c.new_word && c.means ? wordChange(c.column, c.means, session.shop, readChanges(session.shop)) : null;
+        if (made && !problem(made, partFile("columnWords"), names)) keep(made);
+      }
+    } catch (error) { console.error("The new column words could not be kept:", (error as Error).message); }
     await owner.query("select plumb.log_call($1, $2, 'owner', 'confirm_layouts', $3::jsonb, true, $4)", [session.shop, session.actor, JSON.stringify({ parts: draft.parts }), yes.size]);
     return pending!.sorted = await sortFolder(pending!.dir, []);
   },

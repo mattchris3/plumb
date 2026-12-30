@@ -7,7 +7,7 @@
 // The answering, checking and saving live in plumb.ts, shared with the web app.
 import "./env.js";
 import { createInterface } from "node:readline/promises";
-import { aiError, aiFor, type Ai } from "./ai.js";
+import { aiError, plumbAi, type Ai } from "./ai.js";
 import type { Role, Session } from "./tools.js";
 import { pool } from "./db.js";
 import { answer, checkAndSave, judge, newConversation, type Conversation } from "./plumb.js";
@@ -73,7 +73,7 @@ let ai: Ai | null = null;
 
 async function main() {
   const { session, question, first } = args();
-  const using = ai = aiFor(session.shop);
+  const using = ai = plumbAi();
   const talk = newConversation();
 
   // A question on the command line gets one answer. With no question, it is a conversation:

@@ -8,7 +8,7 @@ import { APIError } from "@anthropic-ai/sdk";
 import type { Pool } from "pg";
 import { askForJson, type Ai } from "./ai.js";
 import { WORD_LIMIT } from "./checks.js";
-import { PARTS, partFile, linesOf, problem, type Change, type Part, type Playbook } from "./playbook.js";
+import { TALK, partFile, linesOf, problem, type Change, type Playbook, type TalkPart } from "./playbook.js";
 
 export const LOOK_BACK_DAYS = 90, ENOUGH = 3, SHOWN = 5;
 const BEFORE = 3;      // a question with more than this asked before it is not asked again in a test: every try would repeat the whole conversation
@@ -81,7 +81,7 @@ Suggest ONE change: a new line, or a better wording of one line that is there. R
 const SCHEMA = {
   type: "object",
   properties: {
-    part: { type: "string", enum: [...Object.keys(PARTS), "none"], description: "Which instructions to change, or none" },
+    part: { type: "string", enum: [...Object.keys(TALK), "none"], description: "Which instructions to change, or none" },
     replaces: { type: "string", description: "The line it replaces, copied exactly, or an empty string for a new line" },
     below: { type: "string", description: "For a new line: the line it should stand under, copied exactly, or an empty string for the end" },
     line: { type: "string", description: "The new line, or an empty string when the part is none" },
@@ -107,7 +107,7 @@ export async function suggestLine(ai: Ai, miss: Miss, book: Playbook, shop: stri
     content: `The instructions on how Plumb talks (part "talking"):\n${book.talking}\n\nThe instructions on next questions (part "nextQuestions"):\n${book.nextQuestions}\n\nWhat goes wrong, ${miss.times} times lately:\n${wrong}\n\n` +
       `${miss.asked.map((a) => `Question: ${a.question}\nPlumb answered: ${a.answer.slice(0, 1500)}`).join("\n\n")}` +
       (refused.length ? `\n\nThese lines were tried or turned down before. Suggest something else:\n${refused.join("\n")}` : ""),
-    schema: SCHEMA, effort: "medium", maxTokens: 4000,
+    schema: SCHEMA, maxTokens: 4000,
   });
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<null>((done) => { timer = setTimeout(done, WAIT_SECONDS * 1000, null); });
@@ -118,8 +118,8 @@ export async function suggestLine(ai: Ai, miss: Miss, book: Playbook, shop: stri
   const text = (x: unknown) => typeof x === "string" ? x.trim() : "";
   if (!said || !text(said.part)) return "The AI gave no usable line. Try again.";
   if (said.part === "none") return `The AI thinks no line would help. ${text(said.why)}`.trim();
-  if (!Object.hasOwn(PARTS, said.part!)) return "The AI gave no usable line. Try again.";
-  const part = said.part as Part, lines = linesOf(partFile(part)).split("\n"), exact = (x: unknown) => lines.find((l) => l.trim() && l.trim() === text(x)) ?? null;
+  if (!Object.hasOwn(TALK, said.part!)) return "The AI gave no usable line. Try again.";
+  const part = said.part as TalkPart, lines = linesOf(partFile(part)).split("\n"), exact = (x: unknown) => lines.find((l) => l.trim() && l.trim() === text(x)) ?? null;
   // A line it meant to replace but did not copy exactly is not guessed at: that would leave the old one standing beside the new.
   if (text(said.replaces) && !exact(said.replaces)) return "The AI pointed at a line that is not there. Try again.";
   const was = exact(said.replaces), line = text(said.line).replace(/^(?!- )[-*•]?\s*/, "- ");

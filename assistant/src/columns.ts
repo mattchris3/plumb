@@ -5,7 +5,7 @@
 //
 //     npx tsx src/columns.ts <shop name> < packets.json     used by evals/columns.py: a list in, a list of answers out
 import { fileURLToPath } from "node:url";
-import { aiFor, askForJson, type Ai } from "./ai.js";
+import { plumbAi, askForJson, type Ai } from "./ai.js";
 import type { Language } from "./language.js";
 
 export interface Packet { report: string; lines: number; unknown: string[]; may_be: string[]; columns: { name: string; is: string; facts: string[] }[]; sums: string[]; rows: Record<string, string | null>[] }
@@ -38,7 +38,7 @@ export async function suggestColumns(ai: Ai, packet: Packet, language: Language 
   const content = `The report: ${packet.report === "not known" ? "it is not known yet what it is about" : packet.report}, ${packet.lines} lines.\n\nWhat a column can be:\n${packet.may_be.map((m) => `- ${m}: ${MEANS[m] ?? m}`).join("\n")}\n- none: something else, or you cannot tell` +
     `\n\nThe columns, in order:\n${packet.columns.map((c) => `- ${JSON.stringify(c.name)}: ${packet.unknown.includes(c.name) ? "UNKNOWN" : c.is || "not needed"}${c.facts.length ? `. ${c.facts.join("; ")}` : ""}`).join("\n")}` +
     `\n\nSums that hold:\n${packet.sums.join("\n") || "none found"}\n\nRows, masked:\n${packet.rows.map((r) => JSON.stringify(r)).join("\n")}\n\nSay what these are: ${packet.unknown.map((n) => JSON.stringify(n)).join(", ")}. Write why in ${language === "id" ? "Bahasa Indonesia" : "English"}.`;
-  const { said, usage } = await askForJson<{ columns?: { name?: unknown; means?: unknown; why?: unknown }[] }>(ai, ai.model, { system: SYSTEM, content, schema, effort: "low", maxTokens: 4000 });
+  const { said, usage } = await askForJson<{ columns?: { name?: unknown; means?: unknown; why?: unknown }[] }>(ai, ai.model, { system: SYSTEM, content, schema, maxTokens: 4000 });
   // Not every provider holds its model to the schema, so it is checked here too.
   const hints: Hints = Object.fromEntries(packet.unknown.map((n) => [n, { means: "", why: "" }])), used = new Set<string>();
   if (!Array.isArray(said?.columns)) throw new Error("The AI gave no answer that Plumb can use. Try again.");
@@ -52,7 +52,8 @@ export async function suggestColumns(ai: Ai, packet: Packet, language: Language 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const ai = aiFor(process.argv[2] ?? ""), chunks: Buffer[] = [];
+  const ai = plumbAi(), chunks: Buffer[] = [];
+  void ai.client;   // without a key, stop before the first question
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
   const packets = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Packet[], out: unknown[] = [];
   let next = 0;

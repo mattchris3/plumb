@@ -794,3 +794,33 @@ html.vt .inner { animation: none; }
 .changePair > .nm { grid-column: 1 / -1; }
 .change .said:empty { display: none; }
 @media (max-width: 700px) { .changePair { grid-template-columns: 1fr; } }
+
+/* What waits for a person: a box that opens a page of its own, and how far along it is. */
+.suggestionBox { display: grid; gap: 14px; width: 100%; max-width: 640px; margin: 0 0 26px; padding: 20px 24px; border: 1px solid var(--accent); border-radius: 16px; background: var(--gray-900); color: var(--gray-300); font: inherit; font-size: 16px; text-align: left; cursor: pointer; transition: background 0.2s; }
+.suggestionBox:hover, .suggestionBox:focus-visible { background: var(--gray-800); }
+.suggestionBox:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.suggestionBox .boxTop { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.suggestionBox .boxTop b { font-size: 21px; font-weight: 600; color: var(--white); }
+.suggestionBox .go { font-weight: 600; color: var(--accent); }
+.howFar { display: grid; gap: 8px; max-width: 640px; font-size: 14px; color: var(--gray-400); }
+.howFar > div:first-child { display: flex; justify-content: space-between; gap: 16px; }
+.howFar b { font-weight: 600; color: var(--white); font-feature-settings: "tnum" 1; }
+.howFar .track { height: 6px; border-radius: 3px; background: var(--gray-700); overflow: hidden; }
+.howFar .track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s var(--ease); }
+.todoTitle { outline: none; margin: 18px 0 14px; font-size: 24px; font-weight: 600; color: var(--white); }
+.howFar { margin-bottom: 24px; }
+.suggestionBox .howFar { margin: 0; }
+.todoEnd { margin: 22px 0 0; font-size: 18px; color: var(--white); }
+.todoReport { max-width: 640px; margin-top: 34px; }
+.todoReport > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 14px; color: var(--gray-400); }
+.todoReport h4 { margin: 0; font-size: 18px; font-weight: 600; color: var(--white); }
+.todoReport > header span { overflow-wrap: anywhere; }
+.todoReport .link { font-size: 14px; }
+.todoItem { margin-top: 12px; padding: 18px 22px; border-radius: 14px; background: var(--gray-900); }
+.todoItem > b { font-size: 17px; font-weight: 600; line-height: 1.4; color: var(--white); }
+.todoItem p { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--gray-300); }
+.todoDone { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; font-size: 15px; line-height: 1.5; color: var(--gray-400); }
+.todoDone li { padding-left: 26px; position: relative; overflow-wrap: anywhere; }
+.todoDone li::before { content: "✓"; position: absolute; left: 2px; color: var(--accent); }
+.todoDone b { font-weight: 600; color: var(--gray-200); }
+@media (prefers-reduced-motion: reduce) { .howFar .track i, .suggestionBox { transition: none; } }

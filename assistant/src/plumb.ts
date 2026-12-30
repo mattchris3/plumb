@@ -70,11 +70,11 @@ const answerIn = (question: string, earlier: string[], screen: Language): Langua
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
 const systemFor = (language: Language, words: string) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
 
-const toolsFor = (ai: Ai): Anthropic.Tool[] => TOOLS.map((t) => ({
+// DeepSeek does not promise input that fits the schema, so callTool checks it.
+const TOOL_LIST: Anthropic.Tool[] = TOOLS.map((t) => ({
   name: t.name,
   description: t.description,
   input_schema: t.input_schema,
-  ...(ai.provider === "Claude" && { strict: true }),   // only Claude promises input that fits the schema; callTool checks it either way
 }));
 
 /** What one conversation has shown so far. */
@@ -185,10 +185,9 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
       model: ai.model,
       max_tokens: 16000,
       system: systemFor(say, own),
-      tools: toolsFor(ai),
+      tools: TOOL_LIST,
       messages,
       output_config: { effort: EFFORT },
-      ...(ai.provider === "Claude" && { cache_control: { type: "ephemeral" as const } }),   // DeepSeek caches by itself
     });
     // input_tokens leaves out what was read from or written to the cache, so add all three for the true total
     const cached = response.usage.cache_read_input_tokens ?? 0;

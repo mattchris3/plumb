@@ -219,6 +219,38 @@ def day_order(values):
     return ("mdy" if second and not first else "dmy"), first != second
 
 
+# What a learned word may stand for, and only in the item list. A day, an invoice number, a supplier or a quantity says
+# what kind of report it is, and which figures count. That is never left to a word from another shop.
+WORD_MEANS = ("category", "unit", "price", "stock_qty")
+
+
+def learned_words(path=None):
+    """The words other shops use, from assistant/playbook/column-words.md: {word: meaning}. A word only counts whole.
+    A missing or damaged file only means that no word is known: it never stops a file from being read."""
+    path = path or os.environ.get("PLUMB_COLUMN_WORDS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "assistant", "playbook", "column-words.md")
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f: text = re.sub(r"^\s*<!--.*?-->", "", f.read(), flags=re.S)
+    except OSError: return {}
+    return {bare(w): m for w, m in re.findall(r"(?m)^- (.+?) = (\w+)\s*$", text) if m in WORD_MEANS}
+
+
+bare = lambda header: re.sub(r"[\W_]+$", "", plain(header))
+WORDS = learned_words()
+FIRM = re.compile(r"\b(cv|pt|ud|tb|toko|gudang|cabang|warung|kios|apotek|butik|grosir|bengkel|koperasi|store|shop|branch)\b", re.I)
+words_of = lambda text: {w for w in re.findall(r"[^\W\d_]+", str(text).lower()) if len(w) > 1}
+
+
+def new_word(header, meaning, table=None):
+    """Is this a name Plumb could learn for this meaning? Only a short, plain one that says nothing to it yet, and that is
+    no name of a person, a shop or a product as far as code can tell: none of its words stands in the lines of the file."""
+    name = str(header).strip()
+    if meaning not in WORD_MEANS or bare(name) in WORDS or len(name) > 30 or TELLS.search(name) or FIRM.search(name): return False
+    if not re.fullmatch(r"[^\W\d_]{2,}((\.? |[./-])[^\W\d_]+){0,2}\.?", name): return False
+    if any(re.search(words, plain(name)) for words in [w for _, w, _ in MEANINGS] + [w for _, w in MOVES] + [ADJUST]): return False
+    mine = words_of(name)
+    return not mine or table is None or not any(mine & words_of(v) for v in {str(v) for c in table.columns.values() for v in table.values(c) if isinstance(v, str)})
+
+
 def read_columns(table, items):
     """What each column means: {meaning: header}, and for every column how sure that is and why."""
     found, notes = {}, {}
@@ -381,7 +413,7 @@ def by_hand(table, found, notes):
         if meaning and meaning not in MOVED:
             if found.get(meaning, h) != h: notes[found[meaning]].update(means=None, sure=False, why="You chose another column for this.")
             found[meaning] = h
-        note.update(means=meaning or None, sure=True, why="You said so.", by_hand=True)
+        note.update(means=meaning or None, sure=True, why="You said so.", by_hand=True, **({"new_word": True} if meaning and new_word(h, meaning, table) else {}))
 
 
 def ask(rep, id, about, question, *options, column=None, **v):
@@ -553,6 +585,7 @@ class Learner:
             first = self.reports[-1]
             self.reports += [{**first, "table": t, "same_as": first} for t in same[1:]]
         self.choose()
+        self.by_word()
         return self
 
     def moves(self, t):
@@ -808,7 +841,7 @@ class Learner:
             if t.answers.get("said", {}).get("returns") == "no": kind, why = {"header": qty, "by_sign": {"plus": word, "minus": "return"}}, "A minus quantity is a return."
         put("line_type", kind); rep["returns"] = why
         if "unit" in found: put("unit_written", {"header": found["unit"]})
-        amount, cost = found.get("amount"), found.get("cost") or (found.get("price") if side == "purchases" else None)
+        amount, cost = found.get("amount"), found.get("cost") or (found.get("price") if side == "purchases" and not rep["notes"].get(found.get("price"), {}).get("by_hand") else None)
         if side == "sales":
             if amount:
                 ppn = t.answers.get("said", {}).get("ppn", "unknown")
@@ -893,6 +926,22 @@ class Learner:
                     r.pop("second_for"); r["adds"] = [a.split(".")[1] for a in adds]; self.used.append(r)
                     if "purchases.supplier" in adds: main.pop("no_supplier", None)
         if main and main.get("no_supplier"): self.ask_supplier(main)
+
+    def by_word(self):
+        """A column of the item list with a name another shop taught Plumb. All it does is ask. It comes last, when Plumb
+        has settled what every report and every other column is, and changes nothing until a person has said yes."""
+        for rep in self.used if WORDS else []:
+            if "items" not in rep["sections"] or set(rep["sections"]) - {"items", "stock"}: continue
+            t, notes, asked = rep["table"], rep["notes"], {q["v"].get("header") for q in rep["ask"]}
+            for h, n in notes.items():
+                meaning = WORDS.get(bare(h))
+                if not meaning or meaning in rep["found"] or any(o["means"] == meaning for o in notes.values()) or n["means"] or "also" in n or h in asked or h in t.answers.get("columns", {}) or not can_hold(meaning, t.values(t.columns[h])): continue
+                if any(q["id"].startswith("guess:") and q["about"] == meaning for q in rep["ask"]): continue
+                n["word"] = meaning
+                # "Which column has the price?" comes back after a no. Until then its other candidates stand beside the yes.
+                others = [o for q in rep["ask"] if q["column"] == meaning for o in q["options"] if o["label"] != h and o["label"] in notes and not notes[o["label"]]["means"]]
+                rep["ask"] = [q for q in rep["ask"] if q["column"] != meaning]
+                ask(rep, f"guess:{h}", meaning, QUESTION[meaning].format(h), ("yes", {"columns": {h: meaning}}), *((o["label"], o["set"]) for o in others), ("no", {"columns": {h: ""}}), header=h, means=meaning)
 
     def ask_supplier(self, main):
         t = main["table"]

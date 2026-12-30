@@ -13,15 +13,21 @@ export const PLAYBOOK = join(HERE, "..", "playbook");
 export const OWN = join(HERE, "..", "..", "evals", "private", "changes");
 const REPORTS = join(HERE, "..", "..", "evals", "reports");
 /** The adjustable parts. This list is not adjustable. */
-export const PARTS = { talking: "talking.md", nextQuestions: "next-questions.md" } as const;
+export const TALK = { talking: "talking.md", nextQuestions: "next-questions.md" } as const;      // these go to the AI
+export const PARTS = { ...TALK, columnWords: "column-words.md" } as const;                       // this one is read by layout_learner.py
 export type Part = keyof typeof PARTS;
-export type Playbook = Record<Part, string>;
+export type TalkPart = keyof typeof TALK;
+export type Playbook = Record<TalkPart, string>;
+/** What a word can stand for (WORD_MEANS in layout_learner.py). */
+export const COLUMN_MEANINGS = ["category", "unit", "price", "stock_qty"];
+const WORD = /^- (\p{L}{2,}(?:(?:\.? |[./-])\p{L}+){0,2}\.?) = ([a-z_]+)$/u;
+export const wordOf = (line: string | null) => { const m = WORD.exec(line ?? ""); return m && COLUMN_MEANINGS.includes(m[2]!) ? { word: m[1]!, means: m[2]! } : null; };
 
 /** The lines the AI gets: the file without the note at its top. */
 export const linesOf = (file: string) => file.replace(/\r/g, "").replace(/^\s*<!--[^]*?-->\n?/, "").trim();
 /** Read fresh for every question, so an approved change counts from the next one. PLUMB_PLAYBOOK: another folder, for trying a change out. */
 export function readPlaybook(folder = process.env.PLUMB_PLAYBOOK || PLAYBOOK): Playbook {
-  return Object.fromEntries(Object.entries(PARTS).map(([part, file]) => {
+  return Object.fromEntries(Object.entries(TALK).map(([part, file]) => {
     const text = linesOf(readFileSync(join(folder, file), "utf8"));
     if (!text) throw new Error(`assistant/playbook/${file} is empty. Bring it back with: git checkout assistant/playbook/${file}`);
     return [part, text];
@@ -59,7 +65,8 @@ export function problem(change: Change, file: string, names: string[] = []): str
   if (!/^[a-z0-9-]{1,60}$/.test(change.id ?? "") || !Object.hasOwn(PARTS, change.part)) return "It is not a change to an adjustable part.";
   const { was, line, after, aim } = change, words = (x: unknown) => x === null || x === undefined || typeof x === "string";
   if (![was, line, after, change.why].every(words)) return "Its file is not written the right way.";
-  if (!Array.isArray(aim?.questions) || !aim.questions.length && !aim.ask?.length || !aim.most_words && !aim.offers && !aim.answered) return "It does not say how to measure that it helps.";
+  const column = change.part === "columnWords";
+  if (!column && (!Array.isArray(aim?.questions) || !aim.questions.length && !aim.ask?.length || !aim.most_words && !aim.offers && !aim.answered)) return "It does not say how to measure that it helps.";
   if (!was && !line || was === line) return "It changes nothing.";
   if (line && (!/^- \S/.test(line) || /[\r\n]/.test(line) || line.length > 500)) return "It has to be one line that starts with a dash.";
   if (line && /[\p{C}\p{Zl}\p{Zp}]|[^\S ]/u.test(line)) return "It holds characters nobody can see.";
@@ -69,11 +76,20 @@ export function problem(change: Change, file: string, names: string[] = []): str
   const theirs = names.map(flat).filter((n, i) => n.length > 1 && (i === 0 || n.length > 4 || n.length > 3 && /\d/.test(n)));
   if (theirs.some((n) => text.includes(` ${n} `))) return "It names something from this shop, and this file is for every shop.";
   const said = text.trim().split(" ");
-  for (const a of aim.ask ?? []) {
+  for (const a of aim?.ask ?? []) {
     const asked = ` ${flat(a.question)} `;
     if (said.some((_, i) => i + 4 <= said.length && asked.includes(` ${said.slice(i, i + 4).join(" ")} `)) || asked.trim().includes(" ") && text.includes(asked)) return "It repeats a real question, and this file is public.";
   }
   const all = linesOf(file).split("\n");
+  if (column) {
+    const now = wordOf(line), same = (l: string) => !!now && bare(wordOf(l)?.word ?? "") === bare(now.word);
+    if (line && !now) return "It has to be one short word or name and what it means.";
+    // any word it shares with the shop, an item or a supplier: this file is public
+    const parts = (s: string) => flat(s).split(" ").filter((w) => w.length > 1), mine = new Set(parts(now?.word ?? ""));
+    if (FIRM.test(now?.word ?? "") || mine.size && names.some((n) => parts(n).some((w) => mine.has(w)))) return "It may name a shop, an item or a supplier, and this file is public.";
+    if (was ? all.filter((l) => l === was).length !== 1 : false) return "The line it changes is no longer there.";
+    return line && all.some((l) => l !== was && same(l)) ? "That word is already there." : null;
+  }
   if (was && !was.startsWith("- ")) return "Only a line with a dash can be changed. The others are headings.";
   if (was && !line && all[0] === was) return "The first line cannot be taken out, only replaced.";
   if (was && all.filter((l) => l === was).length !== 1) return "The line it changes is no longer there.";
@@ -92,12 +108,21 @@ export function applied(change: Change, file: string): string {
 export const undone = (change: Change): Change => ({ ...change, was: change.line, line: change.was });
 /** What was tried: this change on this text, with the rest of the AI's rules and the test questions as they were.
  *  Anything edited since makes the test old. */
-const AROUND = [join(HERE, "plumb.ts"), join(HERE, "..", "..", "evals", "questions.yaml")];
+/** The same word for layout_learner.py: capitals, spaces and a point at the end do not count. */
+const bare = (word: string) => word.toLowerCase().replace(/\s+/g, " ").replace(/[^\p{L}\p{N}]+$/u, "").trim();
+const FIRM = /\b(cv|pt|ud|tb|toko|gudang|cabang|warung|kios|apotek|butik|grosir|bengkel|koperasi|store|shop|branch)\b/i;
+const ROOT = join(HERE, "..", "..");
+const AROUND = [join(HERE, "plumb.ts"), join(ROOT, "evals", "questions.yaml")];
+// A word only counts whole, so another word that went in since does not make its test old. The program that uses it does.
+const AROUND_WORDS = [join(ROOT, "layout_learner.py"), join(ROOT, "plumb_engine.py"), join(ROOT, "folder_sorter.py"), join(ROOT, "evals", "columns.py"), join(ROOT, "evals", "compare.py"), join(ROOT, "demo", "make_new_shops.py")];
 export const fingerprint = (change: Change, book: Playbook) =>
-  createHash("sha256").update(JSON.stringify([change.part, change.was, change.line, change.after ?? null, change.aim, book.talking, book.nextQuestions, ...AROUND.map((f) => readFileSync(f, "utf8"))])).digest("hex").slice(0, 16);
+  createHash("sha256").update(JSON.stringify([change.part, change.was, change.line, change.after ?? null, change.aim, ...(change.part === "columnWords" ? [] : [book.talking, book.nextQuestions]), ...(change.part === "columnWords" ? AROUND_WORDS : AROUND).map((f) => readFileSync(f, "utf8"))])).digest("hex").slice(0, 16);
 
 const fileOf = (change: Change, folder: string, own: string) => join(change.shop ? own : join(folder, "changes"), `${change.id}.json`);
-export const partFile = (part: Part, folder = PLAYBOOK) => readFileSync(join(folder, PARTS[part]), "utf8");
+export function partFile(part: Part, folder = PLAYBOOK) {
+  try { return readFileSync(join(folder, PARTS[part]), "utf8"); }
+  catch (error) { if (part === "columnWords" && (error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }      // no words yet
+}
 /** The changes for every shop, and with a shop those Plumb suggested from its questions. Never another shop's. */
 export function readChanges(shop: string | null = null, folder = PLAYBOOK, own = OWN): Change[] {
   return [...changesIn(join(folder, "changes")).filter((c) => !c.shop), ...(shop ? changesIn(own).filter((c) => c.shop === shop) : [])];
@@ -133,3 +158,15 @@ export function decide(change: Change, answer: "yes" | "no" | "back", folder = P
 }
 /** Keep a suggestion of Plumb's own until a person has tested and decided it. */
 export function keep(change: Change, own = OWN) { mkdirSync(own, { recursive: true }); put(fileOf(change, PLAYBOOK, own), JSON.stringify(change, null, 2) + "\n"); }
+/** A word for a column that a person confirmed in this shop's files, waiting to be tried and approved for every shop. Null
+ *  when there is nothing new in it. A person who changes their mind while it waits changes the waiting word. */
+export function wordChange(word: string, means: string, shop: string, seen: Change[]): Change | null {
+  const line = `- ${word.trim()} = ${means}`, found = wordOf(line);
+  const same = (l: string | null) => { const w = wordOf(l); return !!w && !!found && bare(w.word) === bare(found.word) && w; };
+  if (!found || linesOf(partFile("columnWords")).split("\n").some(same)) return null;
+  const before = seen.filter((c) => c.part === "columnWords" && same(c.line)), waiting = before.find((c) => !c.decided && c.shop === shop);
+  if (before.some((c) => wordOf(c.line)!.means === means && (c.decided || c === waiting))) return null;
+  if (waiting) return { ...waiting, line };
+  const id = `word-${found.word.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "x"}-${Date.now().toString(36)}`;
+  return { id, part: "columnWords", was: null, line, why: "", shop, aim: { questions: [] } };
+}

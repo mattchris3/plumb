@@ -68,7 +68,8 @@ This is an early version. Everything below runs on made-up data that ships with 
   The model never writes SQL and connects with a login that can read the views and nothing else.
 - `src/ask.ts` is a conversation on the command line. It answers first, keeps
   the answer short, and offers one way to narrow. It asks before answering only when a question is unclear.
-- `src/ai.ts` picks the AI for each shop: Claude, or DeepSeek for the shops named in `DEEPSEEK_SHOPS`.
+- `src/ai.ts` is the only place that talks to the AI: DeepSeek, for every shop. Questions and the rows the
+  tools return are sent to it, so load a real shop only once its owner has agreed to that.
 - In the web app a conversation is listed under Sessions only when someone presses Save as session. Every
   question and answer is still recorded in `plumb.answers`, because the accuracy checks read it.
 - `src/mcp.ts` serves the same tools over the Model Context Protocol.
@@ -117,6 +118,15 @@ This is an early version. Everything below runs on made-up data that ships with 
   may help, a person can ask for one: the AI drafts it, and it then waits for the same test and the same yes.
 - A drafted line waits in `evals/private/changes/`, which git ignores, because it holds a shop's real questions. Only the line
   itself goes into the playbook. The AI is never shown the test questions.
+- Words for columns in files (`column-words.md`): when a person tells Plumb which column of an item list is the price, the
+  category, the unit or the stock, and its name was new, such as "Bandrol" for the selling price, that word waits on the
+  same page. Try it puts the word on every column of three made-up shops, also where it does not belong, without any AI. One
+  column or report that was right and comes out wrong, or a wrong meaning nobody was asked about, stops it. It cannot tell
+  whether the word really means that: the person who says yes does. After a yes, Plumb asks "Is this the
+  selling price?" in any shop's item list, once it has settled everything else by itself. The word changes nothing until a
+  person there says yes. Columns that say what kind of report it is, such as
+  a day, a supplier or a quantity, are never left to a learned word. Names with a digit, a title such as Ibu, or a word that
+  stands in the file's own lines are not kept. A person's bare name is not recognised as one.
 
 **What Plumb may adjust** (`assistant/src/words.ts`)
 - The shop's own words: when an owner calls an item "the oak one" and it is clear which item that is, the app asks once
@@ -161,7 +171,7 @@ This is an early version. Everything below runs on made-up data that ships with 
 ## Run it
 
 Needs Python 3 with `pyyaml` (and `openpyxl` and `xlrd` for Excel files, `pillow`, `pypdfium2`, `rapidocr` and `onnxruntime` for pictures), `psql`, a Postgres database, and Node 20 or later.
-Put `DATABASE_URL` and an AI key (`ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY` with `DEEPSEEK_SHOPS`) in `.env.local` (see `.env.example`).
+Put `DATABASE_URL` and `DEEPSEEK_API_KEY` in `.env.local` (see `.env.example`).
 
     python3 demo/make_demo_data.py                       # made-up shop "toko contoh"
     python3 demo/make_picture_pack.py --check            # match the made-up picture pack, compare with the planted answers

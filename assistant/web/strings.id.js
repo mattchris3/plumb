@@ -175,6 +175,11 @@ export const ID = {
     folder: { what: "Seluruh folder usaha Anda, semuanya campur. Plumb yang memilahnya.", when: "Cocok untuk pelanggan baru. Anda tidak perlu tahu file mana yang penting." },
   },
 
+  todo: {
+    title: "Saran", open: "Buka", waits: (n) => `${n} hal menunggu jawaban Anda.`, done: (n, all) => `${n} dari ${all} selesai`,
+    allDone: "Semua selesai. Tidak ada yang menunggu Anda.", nothing: "Tidak ada yang menunggu Anda.", finished: "Selesai",
+  },
+
   folder: {
     drop: "Taruh folder usaha Anda di sini, atau", choose: "Pilih folder",
     kinds: "Biarkan semua isinya, apa pun nama filenya. Plumb membaca Excel, CSV, PDF, gambar, dan zip, dan tidak menyentuh yang lain.",
@@ -216,10 +221,12 @@ export const ID = {
       quantity: "Jumlah barang", amount: "Total uang per baris", cost: "Harga beli, dirahasiakan", supplier: "Pemasok", opening: "Stok awal", bought: "Masuk", sold: "Terjual", adjusted: "Koreksi", closing: "Stok akhir" },
     aside: { private: "Tentang orang, jadi tidak pernah dibaca", note: "Catatan", counter: "Hanya nomor urut", tax: "Pajak", discount: "Diskon", due: "Jatuh tempo", cost: "Harga beli, tidak masuk ke Plumb", price: "Harga satuan, hanya untuk memeriksa totalnya", amount: "Total baris, tidak masuk ke Plumb", value: "Nilai stok, tidak masuk ke Plumb", supplier: "Pemasok", supplier_code: "Kode pemasok", barcode: "Barcode", category: "Kategori", stock_qty: "Stok" },
     refused: (what) => `Kolom ini tidak bisa menjadi "${what}". Isinya tidak cocok.`,
+    instead: (h) => `Bukan, yang benar "${h}"`,
+    toReports: "Kembali ke laporan", seeReport: "Lihat laporannya", toCheck: "Periksa laporannya", change: "Ubah", changeIt: (asks) => `Ubah jawaban untuk: ${asks}`, rereading: "Membaca ulang laporan dengan jawaban Anda…",
+    confirmed: (n, all) => `${n} dari ${all} laporan sudah dikonfirmasi`,
     ai: { title: (n) => `Plumb belum tahu isi ${n} kolom`, how: "AI bisa memberi saran. Anda tetap yang memutuskan.", ask: "Tanya AI", asking: "Sedang bertanya ke AI",
       sees: "Yang dilihat AI", seesWhy: "Hanya ini: nama kolom, dan empat baris yang semua huruf dan angkanya disembunyikan.", said: (why) => `Ini saran AI. ${why}`.trim(),
       refused: (what) => `Kata AI ini "${what}", tetapi tidak cocok dengan isi laporan yang lain.`, none: "AI juga belum tahu isi kolom yang lain." },
-    more: (n) => `Masih ada ${n} pertanyaan lagi.`,
     ask: {
       guess: { date: (h) => [`Apakah "${h}" tanggal penjualan atau pembelian?`], document_no: (h) => [`Apakah "${h}" nomor faktur atau nota?`], item_code: (h) => [`Apakah "${h}" kode barang?`], item_name: (h) => [`Apakah "${h}" nama barang?`],
         kind: (h) => [`Apakah "${h}" menunjukkan mana yang jasa, misalnya ongkos kirim?`], category: (h) => [`Apakah "${h}" kategori barang?`], unit: (h) => [`Apakah "${h}" satuannya, misalnya pcs atau dus?`], price: (h) => [`Apakah "${h}" harga jual?`], stock_qty: (h) => [`Apakah "${h}" jumlah stok barang?`],
@@ -228,7 +235,7 @@ export const ID = {
       decimal: (v) => [`Apakah ${v.example} di laporan ini berarti seribu lima ratus?`], dates: () => ["Apakah 03/04/2026 di laporan ini tanggal 3 April?"],
       date: () => ["Kolom mana yang berisi tanggal setiap baris?", "Tanpa itu Plumb tidak bisa memakai laporan ini."], quantity: () => ["Kolom mana yang berisi jumlah barang?", "Tanpa itu Plumb tidak bisa memakai laporan ini."],
       opening: () => ["Kolom mana yang berisi stok awal?", "Tanpa itu Plumb tidak bisa memakai laporan ini."], closing: () => ["Kolom mana yang berisi stok akhir?", "Tanpa itu Plumb tidak bisa memakai laporan ini."],
-      movement: (v) => ["Pergerakan stoknya tidak cocok dengan stok akhir", `Yang cocok ${v.good} dari ${v.all} barang. Apakah salah satu kolom di bawah artinya lain?`],
+      movement: (v) => ["Pergerakan stoknya tidak cocok dengan stok akhir", `Yang cocok ${v.good} dari ${v.all} barang. Apakah salah satu kolomnya berarti lain?`],
       names_as_codes: () => ["Daftar ini tidak punya kode. Boleh Plumb memakai namanya?", "Nama setiap barang harus tetap sama di laporan berikutnya."], twice: (v) => [v.n === 1 ? `Kode ${v.example} muncul dua kali. Baris mana yang benar?` : `${v.n} kode muncul lebih dari sekali, misalnya ${v.example}. Baris mana yang benar?`],
       kind: (v) => [`Apakah "${v.value}" barang yang Anda stok?`], services: () => ["Apakah ada jasa di daftar ini, misalnya ongkos kirim atau pemasangan?", "Jasa tidak dihitung sebagai stok."],
       price: () => ["Kolom mana yang berisi harga jual?"], category: () => ["Kolom mana yang berisi kategori?"], supplier: () => ["Kolom mana yang berisi pemasok?"], document_no: () => ["Kolom mana yang berisi nomor faktur atau nota?"], amount: () => ["Kolom mana yang berisi total uang per baris?"],
@@ -428,7 +435,7 @@ export const ID = {
   },
 
   accuracy: {
-    title: "Ketepatan",
+    title: "Ketepatan", backHere: "Kembali ke Ketepatan",
     about: "Seberapa tepat jawaban Tanya Plumb selama ini. Nilai uji berasal dari pertanyaan tetap yang jawabannya sudah diketahui. Sisanya dari pertanyaan nyata di toko ini.",
     cards: {
       test: "Nilai uji", noRun: "Belum pernah diuji", noRunNote: "Jalankan python3 evals/run.py untuk toko ini",
@@ -440,9 +447,13 @@ export const ID = {
     },
     of: (a, b) => `${a} dari ${b}`,
     changes: {
-      title: "Perubahan cara Plumb berbicara", about: "Setiap perubahan hanya satu baris di petunjuk Plumb, untuk semua toko. Perubahan dicoba dulu pada semua pertanyaan uji, dan baru dipakai kalau Anda setuju.",
+      title: "Perubahan pada Plumb", inUseTitle: "Perubahan yang dipakai", about: "Setiap perubahan hanya satu baris, untuk semua toko. Perubahan diuji dulu, dan baru dipakai kalau Anda setuju.",
       suggested: (n) => `Plumb menyarankan ini setelah ${n} jawaban. Baris ini berlaku untuk semua toko dan terbuka untuk umum setelah di-commit, jadi pastikan tidak menyebut orang, toko, atau barang.`, since: (s) => `Dalam ${s.days} hari sejak itu: ${s.after} kali. Selama ${s.before_days} hari sebelumnya: ${s.before}.`,
-      parts: { talking: "Cara Plumb berbicara", nextQuestions: "Saran pertanyaan berikutnya" },
+      parts: { talking: "Cara Plumb berbicara", nextQuestions: "Saran pertanyaan berikutnya", columnWords: "Nama kolom di file" },
+      word: (word, means) => `"${word}" berarti: ${means}`, wordWhy: "Seseorang di sini menjelaskan kolom ini kepada Plumb. Kalau Anda setuju, Plumb akan menyarankannya sendiri di daftar barang toko mana pun, dan tetap bertanya dulu. Kata ini terbuka untuk umum setelah di-commit, jadi pastikan tidak menyebut orang, toko, atau barang.",
+      wordNotes: { untested: "Coba dulu. Plumb memasang kata ini di setiap kolom dari tiga toko contoh, juga di tempat yang salah, lalu membacanya dengan dan tanpa kata ini. Tidak memakai AI.", old: "Program pembaca file berubah setelah uji ini. Coba lagi.", broke: "Ada kolom yang tadinya benar menjadi salah, jadi kata ini tidak dipakai.", no_help: "Tidak ada yang rusak, tetapi kata ini tidak membantu Plumb mengenali kolomnya." },
+      wordScore: (r) => `Pada kolom yang memang berarti ini, Plumb mengenalinya ${r.before} dari ${r.questions} kali tanpa kata ini, dan ${r.after} dari ${r.questions} dengan kata ini. Pada kolom yang artinya lain, dicoba ${r.elsewhere} kali, ${r.broke.length ? "ada yang menjadi salah" : "tidak ada yang menjadi salah"}${r.asked ? `, dan Plumb bertanya ${r.asked} kali` : ""}.`, wordYours: "Uji ini menunjukkan bahwa kata ini tidak merusak. Hanya Anda yang tahu apakah artinya memang begitu.", wordTested: (when) => `Dicoba ${when} di toko contoh`, became: (before, after) => `tadinya ${before}, sekarang ${after}`, open: "tidak dikenali",
+      tryIt: "Coba", trying: "Sedang dicoba, sekitar satu menit…", wordInUse: "Plumb memakainya mulai file berikutnya. Commit folder assistant/playbook supaya tersimpan.",
       add: "Baris baru", out: "Baris yang dihapus", why: "Alasan",
       states: { untested: "Belum diuji", old: "Perlu diuji lagi", broke: "Merusak jawaban", no_help: "Tidak membantu", wrong: "Tidak bisa dipakai", ready: "Menunggu Anda", yes: "Dipakai", no: "Ditolak", back: "Dibatalkan" },
       notes: { untested: "Jalankan ini di Terminal, lalu buka lagi halaman ini.", old: "Petunjuk Plumb berubah setelah uji ini. Jalankan lagi di Terminal.", broke: "Ada pertanyaan yang tadinya benar menjadi salah, jadi perubahan ini tidak dipakai.",
@@ -452,13 +463,13 @@ export const ID = {
       yes: "Pakai", no: "Jangan pakai", back: "Batalkan", inUse: "Plumb memakainya mulai pertanyaan berikutnya. Commit folder assistant/playbook supaya tersimpan.",
     },
     misses: {
-      title: "Yang terus kurang tepat", about: "Dari pertanyaan nyata di toko ini selama 90 hari terakhir: kekurangan yang sama tiga kali, atau satu jawaban yang ditandai salah. Hanya halaman toko ini yang menampilkannya.",
+      title: "Yang terus kurang tepat", aside: "Sudah selesai", about: "Dari pertanyaan nyata di toko ini selama 90 hari terakhir: kekurangan yang sama tiga kali, atau satu jawaban yang ditandai salah. Hanya halaman toko ini yang menampilkannya.",
       needs: { start_of_day: "mulai dari mana", item: "satu barang", what_to_buy: "apa yang perlu dibeli", sales: "perkembangan penjualan", slow_stock: "barang yang tidak laku", records: "kecocokan catatan", money: "uang", suppliers: "pemasok", customers: "pelanggan", plumb: "Plumb sendiri", other: "hal lain" },
       kinds: { too_long: "Jawaban terlalu panjang untuk dibaca cepat", asked_back: "Plumb balik bertanya, bukan menjawab", not_whole: "Pemilik hanya mendapat sebagian, atau tidak sama sekali", asked_again: "Pemilik harus bertanya lagi", marked_wrong: "Ditandai salah",
         not_built: "Datanya ada, tetapi Plumb belum bisa menghitungnya", not_imported: "Plumb tidak menyimpan data seperti ini", old_data: "File berhenti terlalu awal", locked: "Angka ini ditutup oleh Plumb" },
       times: (n, when) => `${n} kali, terakhir ${when}`, asked: "Yang ditanyakan", missing: "Yang kurang",
       build: "Ini perlu dibuat dulu. Salin permintaannya dan kirim ke pembuat Plumb.", read: "Baca yang ini. Baris tentang cara Plumb berbicara tidak bisa diuji untuk hal ini.",
-      copy: "Salin permintaan", copied: "Tersalin", suggest: "Sarankan satu baris", thinking: "Sedang berpikir…", waits: "Baris untuk ini ada di atas.",
+      copy: "Salin permintaan", copied: "Tersalin", suggest: "Sarankan satu baris", thinking: "Sedang berpikir…",
       request: (kind, need, m) => `${kind} (${need}), ${m.times} kali dalam 90 hari.${m.missing.length ? ` Kurang: ${m.missing.join("; ")}.` : ""}\nDitanyakan:\n${m.asked.map((a) => `- ${a.question}`).join("\n")}`,
     },
     runs: "Riwayat uji", runsAbout: "Tiap baris adalah satu kali uji dengan pertanyaan tetap. Lulus berarti fakta yang ditanyakan ada di jawaban.",
@@ -469,9 +480,9 @@ export const ID = {
     verdicts: { supported: "Didukung data", not_supported: "Tidak didukung data", cannot_tell: "Tidak bisa dipastikan", not_audited: "Belum diperiksa" },
     flagsTitle: "Yang ditandai pemeriksaan otomatis", noFlags: "Belum ada yang ditandai.",
     weeksTitle: "Jawaban nyata per minggu", weekCols: { week: "Minggu", answers: "Jawaban", clean: "Tanpa catatan", wrong: "Ditandai salah" },
-    review: "Jawaban untuk ditinjau", waitingTab: "Menunggu", allTab: "Semua",
+    review: "Jawaban untuk ditinjau", given: "Jawaban dari Plumb",
     reviewAbout: "Jawaban masuk ke sini kalau ditandai pemeriksaan otomatis atau ditandai salah oleh seseorang. Buka untuk membacanya, lalu tandai benar atau salah.",
-    none: "Tidak ada yang menunggu ditinjau.", noneAll: "Belum ada jawaban tersimpan.",
+    noneAll: "Belum ada jawaban tersimpan.",
     cols: { question: "Pertanyaan", why: "Kenapa ada di sini", state: "Keadaan" },
     states: { right: "Benar", wrong: "Salah", test: "Bahan uji", open: "Belum ditinjau" },
     panel: { answer: "Jawaban Plumb", tools: "Sumber yang dipakai", noTools: "Tidak ada", checks: "Pemeriksaan otomatis", untraced: "Angka yang tidak ada di sumber",
@@ -707,6 +718,7 @@ const SENTENCES = [
   [/^Nothing was changed\. The load stopped:\n([^]*)$/, (_, d) => `Tidak ada yang berubah. Impornya berhenti:\n${d}`],
   [/^The database is older than the app\. Load the shop again \((.+) and its folder\), then reload this page\.$/, (_, c) => `Databasenya lebih lama dari aplikasinya. Muat lagi data toko (${c} dan foldernya), lalu muat ulang halaman ini.`],
   // the AI provider
+  [/^Plumb has no AI key yet\. Add (.+) to \.env\.local and start Plumb again\.$/, (_, w) => `Plumb belum punya kunci AI. Tambahkan ${w} ke .env.local, lalu jalankan Plumb lagi.`],
   [/^The (.+) API key was not accepted\. Check (.+) in \.env\.local\.$/, (_, w, k) => `Kunci API ${w} tidak diterima. Periksa ${k} di .env.local.`],
   [/^Plumb is being asked too much at once\. Wait a moment and try again\.$/, () => "Terlalu banyak pertanyaan sekaligus. Tunggu sebentar lalu coba lagi."],
   [/^The (.+) account has run out of credit\.$/, (_, w) => `Saldo akun ${w} sudah habis.`], [/^The (.+) API returned an error \((.+)\)\. Try again\.$/, (_, w, e) => `Layanan ${w} sedang bermasalah (${e}). Coba lagi.`],

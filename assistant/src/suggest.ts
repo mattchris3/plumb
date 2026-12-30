@@ -9,7 +9,7 @@
 // typed two ways, two codes with the same name. The AI finds what needs to know what the words mean: an
 // item filed under the wrong category, a misspelt word. It only proposes. Every proposal is checked
 // by the code below before it is saved, and it sees item names, categories and units, never prices.
-import { aiError, aiFor, askForJson, type Ai } from "./ai.js";
+import { aiError, plumbAi, askForJson, type Ai } from "./ai.js";
 import { commandLine, ownerPool, printSuggestions } from "./ownerdb.js";
 
 const CHUNK = 400;   // items per AI call
@@ -149,7 +149,7 @@ async function aiChecks(ai: Ai, items: Item[]): Promise<Found[]> {
     const { said, stopped, usage } = await askForJson<{ suggestions?: Proposal[] }>(ai, ai.model, {
       system: SYSTEM,
       content: `The shop's categories:\n${categoryList}\n\nItems, as code | name | category | unit:\n${lines}`,
-      schema: SCHEMA, effort: "medium", maxTokens: 16000,
+      schema: SCHEMA, maxTokens: 16000,
     });
     console.error(`  [usage] ${usage.tokens_in} tokens in, ${usage.tokens_out} out, model ${usage.model}`);
     if (!said) {
@@ -177,7 +177,7 @@ async function main() {
     if (items.length === 0) throw new Error(`No items loaded for ${shop}.`);
 
     const found = ruleChecks(items);
-    if (!has("--no-ai")) found.push(...(await aiChecks((ai = aiFor(shop)), items)));
+    if (!has("--no-ai")) found.push(...(await aiChecks((ai = plumbAi()), items)));
 
     let added = 0;
     for (const f of found) {

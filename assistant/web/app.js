@@ -634,10 +634,46 @@ function sessionsTab(chosen) {
 }
 /** How accurate Ask Plumb has been: score cards first, then the detail, then the answers a person should read.
  *  Rows are short; the whole answer opens in the side panel. */
-function accuracyPage() {
+/** How far along: a bar from 0 to 100%, with the words for it. */
+function howFar(done, total, words) {
+  const percent = total ? Math.floor(100 * done / total) : 100;
+  return el("div", { class: "howFar" }, el("div", {}, el("span", {}, words), el("b", {}, `${percent}%`)),
+    el("div", { class: "track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(percent), "aria-label": words }, el("i", { style: `width:${percent}%` })));
+}
+/** The box that says something waits for a person. All of it opens the page where they answer. Nothing waiting, no box. */
+const suggestionBox = (text, done, total, open) => done >= total ? null : el("button", { class: "suggestionBox", type: "button", on: { click: open } },
+  el("span", { class: "boxTop" }, el("b", {}, S.todo.title), el("span", { class: "go" }, S.todo.open)), el("span", {}, text), howFar(done, total, S.todo.done(done, total)));
+
+// What waits on the Accuracy page. This browser remembers what was on the list, so the bar can show how much of it is
+// done, and which repeated misses the person put aside. A miss comes back when it happens again.
+const TODO = () => `plumb-suggestions-${shop?.shop ?? ""}`;
+let todoHere = {};      // for a browser that keeps nothing
+const plainObject = (x) => x && typeof x === "object" && !Array.isArray(x) ? x : {};
+function readTodo() {
+  let kept = todoHere;
+  try { kept = JSON.parse(localStorage.getItem(TODO())) ?? todoHere; } catch { /* damaged or closed off */ }
+  return { items: Object.fromEntries(Object.entries(plainObject(plainObject(kept).items)).filter(([, x]) => typeof x?.words === "string")), seen: plainObject(plainObject(kept).seen) };
+}
+const writeTodo = (kept) => { todoHere = kept; try { localStorage.setItem(TODO(), JSON.stringify(kept)); } catch { /* kept until the page is closed */ } };
+/** open: {id: words} of what waits now. unknown(id): it could not be read this time, so it is not called done. onPage: the
+ *  person is working through the list, so a finished list stays in view. What was finished on an earlier day drops out. */
+function todoRound(open, unknown, onPage) {
+  const kept = readTodo(), today = isoToday();
+  for (const [id, x] of Object.entries(kept.items)) {
+    if (id in open || unknown(id)) delete x.done; else x.done ??= today;
+    if (x.done && x.done !== today) delete kept.items[id];
+  }
+  for (const [id, words] of Object.entries(open)) kept.items[id] = { words };
+  if (!onPage && Object.values(kept.items).every((x) => x.done)) kept.items = {};
+  writeTodo(kept);
+  const all = Object.values(kept.items), finished = all.filter((x) => x.done).map((x) => x.words);
+  return { total: all.length, left: all.length - finished.length, finished };
+}
+
+/** listed: the page with only what waits for a person. */
+function accuracyPage(listed = false) {
   const A = S.accuracy, C = A.cards;
   const body = el("div", {}, el("p", { class: "quiet" }, "…"));
-  let all = false;
   const kpi = (label, value, note, cls) => el("div", { class: "kpiCard" + (cls ? " " + cls : "") },
     el("div", { class: "kpiLabel" }, label), el("div", { class: "kpiValue" }, value), el("div", { class: "quiet" }, note));
   const state = (r) => r.eval_id ? badge(A.states.test) : r.verdict === "right" ? badge(A.states.right, "positive")
@@ -679,7 +715,7 @@ function accuracyPage() {
 
   // One change to Plumb's instructions: the line, what it did to the test questions, and the person's yes or no.
   function changeCard(c) {
-    const W = A.changes, r = c.result;
+    const W = A.changes, r = c.result, word = c.word, names = S.learn.means, called = (m) => m ? names[m] ?? m : W.open;
     const say = (answer) => async (event) => {
       const said = event.target.closest(".change").querySelector(".said");
       event.target.disabled = true;
@@ -690,19 +726,24 @@ function accuracyPage() {
       el("div", {}, el("div", { class: "kpiLabel" }, W.without(a.words_before)), el("p", { class: "answerText" }, a.before)),
       el("div", {}, el("div", { class: "kpiLabel" }, W.withIt(a.words_after)), el("p", { class: "answerText" }, a.after)),
       a.wrong.length ? el("p", { class: "nm" }, W.stillWrong, " ", el("span", { class: "quiet" }, a.wrong.join("; "))) : null);
-    const run = ["untested", "old"].includes(c.state) ? el("pre", { class: "changeRun" }, `python3 evals/compare.py ${c.id} "${shop.shop}"`) : null;
+    const test = el("button", { class: "btn primary", type: "button", on: { click: async () => {
+      const said = test.closest(".change").querySelector(".said");
+      test.disabled = true; test.textContent = W.trying; said.textContent = "";
+      try { await api("/api/changes/test", { id: c.id }); load(); } catch (error) { said.textContent = error.message; test.disabled = false; test.textContent = W.tryIt; }
+    } } }, W.tryIt);
+    const waits = ["untested", "old"].includes(c.state), run = waits && !word ? el("pre", { class: "changeRun" }, `python3 evals/compare.py ${c.id} "${shop.shop}"`) : null;
     return el("div", { class: "change" },
       el("p", {}, badge(W.states[c.state], c.state === "ready" || c.state === "yes" ? "positive" : c.state === "broke" || c.state === "wrong" ? "warning" : undefined), " ", el("span", { class: "quiet" }, W.parts[c.part])),
       c.was ? [el("div", { class: "kpiLabel" }, W.out), el("p", { class: "changeLine quiet" }, c.was.replace(/^- /, ""))] : null,
-      c.line ? [el("div", { class: "kpiLabel" }, W.add), el("p", { class: "changeLine" }, c.line.replace(/^- /, ""))] : null,
-      el("p", { class: "quiet" }, c.why), c.miss && !c.decided ? el("p", { class: "quiet" }, W.suggested(c.times)) : null, c.since ? el("p", {}, W.since(c.since)) : null,
-      c.state === "wrong" ? el("p", {}, c.wrong) : W.notes[c.state] ? el("p", {}, W.notes[c.state]) : null, run,
-      r && c.state !== "old" && c.state !== "wrong" ? [el("p", {}, W.score(r), " ", el("span", { class: "quiet" }, W.tested(stamp(r.at), r.shop))),
-        ...r.broke.length ? [el("div", { class: "kpiLabel" }, W.broken), el("ul", { class: "plainList" }, r.broke.map((b) => el("li", {}, b.question, " ", el("span", { class: "quiet" }, b.wrong.join("; ")))))] : [],
+      word ? [el("p", { class: "changeLine" }, W.word(word.word, called(word.means))), el("p", { class: "quiet" }, W.wordWhy)] : c.line ? [el("div", { class: "kpiLabel" }, W.add), el("p", { class: "changeLine" }, c.line.replace(/^- /, ""))] : null,
+      c.why ? el("p", { class: "quiet" }, c.why) : null, c.miss && !c.decided ? el("p", { class: "quiet" }, W.suggested(c.times)) : null, c.since ? el("p", {}, W.since(c.since)) : null,
+      c.state === "wrong" ? el("p", {}, c.wrong) : (word ? W.wordNotes : W.notes)[c.state] ? el("p", {}, (word ? W.wordNotes : W.notes)[c.state]) : null, run,
+      r && c.state !== "old" && c.state !== "wrong" ? [el("p", {}, word ? W.wordScore(r) : W.score(r), " ", el("span", { class: "quiet" }, word ? W.wordTested(stamp(r.at)) : W.tested(stamp(r.at), r.shop))),
+        ...r.broke.length ? [el("div", { class: "kpiLabel" }, W.broken), el("ul", { class: "plainList" }, r.broke.map((b) => el("li", {}, b.question, " ", el("span", { class: "quiet" }, word ? W.became(called(b.before), called(b.after)) : b.wrong.join("; ")))))] : [],
         r.loose.after > r.loose.before ? el("p", {}, W.loose(r.loose)) : null,
-        ...r.aim.map(pair)] : null,
-      c.state === "yes" ? el("p", { class: "quiet" }, W.inUse) : null,
-      el("div", { class: "cardActions" }, c.state === "ready" ? button(W.yes, "yes", true) : null, c.decided ? null : button(W.no, "no"), c.may_undo ? button(W.back, "back") : null),
+        ...word ? [c.state === "ready" ? el("p", {}, W.wordYours) : null] : r.aim.map(pair)] : null,
+      c.state === "yes" ? el("p", { class: "quiet" }, word ? W.wordInUse : W.inUse) : null,
+      el("div", { class: "cardActions" }, word && waits ? test : null, c.state === "ready" ? button(W.yes, "yes", true) : null, c.decided ? null : button(W.no, "no"), c.may_undo ? button(W.back, "back") : null),
       el("p", { class: "said act", role: "status" }));
   }
 
@@ -717,37 +758,48 @@ function accuracyPage() {
     const copy = el("button", { class: "btn", type: "button", on: { click: async () => {
       try { await navigator.clipboard.writeText(M.request(M.kinds[m.kind], M.needs[m.need] ?? m.need, m)); copy.textContent = M.copied; } catch { /* no clipboard here */ }
     } } }, M.copy);
+    const aside = el("button", { class: "btn", type: "button", on: { click: () => { const kept = readTodo(); kept.seen[m.key] = m.last; writeTodo(kept); load(); } } }, M.aside);
     return el("div", { class: "change" },
       el("p", {}, el("span", { class: "nm" }, M.kinds[m.kind]), " ", el("span", { class: "quiet" }, `${M.needs[m.need] ?? m.need} · ${M.times(m.times, stamp(m.last))}`)),
       m.missing.length ? el("p", { class: "quiet" }, `${M.missing}: ${m.missing.join("; ")}`) : null,
       el("div", { class: "kpiLabel" }, M.asked), el("ul", { class: "plainList" }, m.asked.map((a) => el("li", {}, a.question, a.note ? el("span", { class: "quiet" }, ` ${a.note}`) : null))),
       m.what === "line" ? null : el("p", { class: "quiet" }, M[m.what]),
-      el("div", { class: "cardActions" }, m.what === "build" ? copy : m.what === "line" ? m.line ? el("span", { class: "quiet" }, M.waits) : suggest : null),
+      el("div", { class: "cardActions" }, m.what === "build" ? copy : m.what === "line" ? suggest : null, aside),
       el("p", { class: "said act", role: "status" }));
   }
 
+  const answers = (rows, none) => rows.length ? table([
+    { head: A.cols.question, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, stamp(r.at))] },
+    { head: A.cols.why, cls: "wrap", cell: (r) => r.flags.join(" · ") || (r.verdict === "wrong" ? A.states.wrong : "") },
+    { head: A.cols.state, cell: state }], rows, { open: openAnswer }) : el("p", { class: "empty" }, none);
+
   async function load() {
     try {
-      const { changes, misses = [], failed } = await api("/api/changes").catch((error) => ({ changes: [], failed: error.message }));      // the rest of the page still shows
-      const shown = changes.filter((c) => c.state !== "no" && c.state !== "back");      // turned down or taken back: kept in its file, off the page
-      const d = await api(`/api/accuracy${all ? "?all=1" : ""}`);
+      const [{ changes, misses = [], failed }, waiting, d] = await Promise.all([api("/api/changes").catch((error) => ({ changes: [], failed: error.message })),      // the rest of the page still shows
+        api("/api/accuracy"), listed ? null : api("/api/accuracy?all=1")]);
+      const seen = readTodo().seen, W = A.changes;
+      const undecided = changes.filter((c) => !c.decided), inUse = changes.filter((c) => c.state === "yes");      // turned down or taken back: kept in its file, off the page
+      const again = misses.filter((m) => !(m.what === "line" && m.line) && seen[m.key] !== m.last), unread = waiting.rows.filter((r) => !r.verdict);
+      const open = Object.fromEntries([...undecided.map((c) => [`change ${c.id}`, c.word ? W.word(c.word.word, S.learn.means[c.word.means]) : (c.line ?? c.was ?? c.id).replace(/^- /, "")]),
+        ...again.map((m) => [`miss ${m.key}`, A.misses.kinds[m.kind]]), ...unread.map((r) => [`answer ${r.id}`, r.question])]);
+      const { total, left, finished } = todoRound(open, (id) => failed && /^(change|miss) /.test(id), listed);
+      if (listed) return body.replaceChildren(...[
+        el("a", { class: "fullPage back", href: "#accuracy" }, A.backHere), el("h2", { class: "todoTitle" }, S.todo.title), howFar(total - left, total, S.todo.done(total - left, total)),
+        left || failed ? null : el("p", { class: "todoEnd" }, total ? S.todo.allDone : S.todo.nothing),
+        failed ? section(W.title, null, el("p", {}, failed)) : undecided.length ? section(W.title, W.about, ...undecided.map(changeCard)) : null,
+        again.length ? section(A.misses.title, A.misses.about, ...again.map(missCard)) : null,
+        unread.length ? section(A.review, A.reviewAbout, answers(unread)) : null,
+        finished.length ? section(S.todo.finished, null, el("ul", { class: "todoDone" }, finished.map((words) => el("li", {}, words)))) : null].filter(Boolean));
       const t = d.totals, run = d.runs.find((r) => !r.partial) ?? d.runs[0];
-      const tab = (label, on, to) => el("button", { class: "btn" + (on ? " primary" : ""), type: "button", "aria-pressed": String(on), on: { click: () => { all = to; load(); } } }, label);
       body.replaceChildren(
+        ...[suggestionBox(S.todo.waits(left), total - left, total, () => { location.hash = "#accuracy/suggestions"; })].filter(Boolean),
         el("div", { class: "kpiRow" },
           kpi(C.test, run ? A.of(run.passed, run.questions) : C.noRun, run ? C.testNote(stamp(run.at), run.traced, run.questions) : C.noRunNote, "total"),
           kpi(C.clean, t.answers ? A.percent(t.clean, t.answers) : "–", C.cleanNote(t.answers)),
           kpi(C.auditor, d.agreement.judged ? A.percent(d.agreement.agreed, d.agreement.judged) : C.auditorNone, C.auditorNote(d.agreement)),
           kpi(C.waiting, number(t.waiting), C.waitingNote(t))),
-        failed ? section(A.changes.title, null, el("p", {}, failed)) : shown.length ? section(A.changes.title, A.changes.about, ...[...shown].sort((a, b) => !!a.decided - !!b.decided).map(changeCard)) : null,
-        misses.length ? section(A.misses.title, A.misses.about, ...misses.map(missCard)) : null,
-        section(A.review, A.reviewAbout,
-          el("div", { class: "bar" }, el("div", { class: "cardActions" }, tab(A.waitingTab, !all, false), tab(A.allTab, all, true))),
-          d.rows.length ? table([
-            { head: A.cols.question, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, stamp(r.at))] },
-            { head: A.cols.why, cls: "wrap", cell: (r) => r.flags.join(" · ") || (r.verdict === "wrong" ? A.states.wrong : "") },
-            { head: A.cols.state, cell: state }], d.rows, { open: openAnswer })
-            : el("p", { class: "empty" }, all ? A.noneAll : A.none)),
+        ...[failed ? section(W.title, null, el("p", {}, failed)) : inUse.length ? section(W.inUseTitle, null, ...inUse.map(changeCard)) : null].filter(Boolean),
+        section(A.given, null, answers(d.rows, A.noneAll)),
         section(A.runs, A.runsAbout, d.runs.length ? table([
           { head: A.runCols.when, cell: (r) => [stamp(r.at), r.partial ? [" ", badge(A.partial)] : null] },
           { head: A.runCols.score, n: true, cell: (r) => A.of(r.passed, r.questions) },
@@ -760,13 +812,13 @@ function accuracyPage() {
           ["supported", "not_supported", "cannot_tell", "not_audited"].map((k) => kpi(A.verdicts[k], number(t[k]), "")))),
         section(A.flagsTitle, null, d.flags.length ? table([{ head: A.cols.why, cell: (f) => f.flag }, { head: A.weekCols.answers, n: true, cell: (f) => number(f.n) }], d.flags)
           : el("p", { class: "empty" }, A.noFlags)),
-        d.weeks.length ? section(A.weeksTitle, null, table([
+        ...(d.weeks.length ? [section(A.weeksTitle, null, table([
           { head: A.weekCols.week, cell: (w) => day(w.week) }, { head: A.weekCols.answers, n: true, cell: (w) => number(w.answers) },
-          { head: A.weekCols.clean, n: true, cell: (w) => A.of(w.clean, w.answers) }, { head: A.weekCols.wrong, n: true, cell: (w) => number(w.wrong) }], d.weeks)) : null);
+          { head: A.weekCols.clean, n: true, cell: (w) => A.of(w.clean, w.answers) }, { head: A.weekCols.wrong, n: true, cell: (w) => number(w.wrong) }], d.weeks))] : []));
     } catch (error) { body.replaceChildren(el("p", { class: "act" }, error.message)); }
   }
   load();
-  return [el("p", { class: "quiet", style: "margin-bottom:18px" }, A.about), body];
+  return listed ? [body] : [el("p", { class: "quiet", style: "margin-bottom:18px" }, A.about), body];
 }
 function openChat() {
   chat.replaceChildren(el("div", { class: "chatHead" }, el("span", {}, el("span", {}, "✦"), S.top.assistant),
@@ -1508,7 +1560,7 @@ function dropZone(words, kinds, choose, pick, take) {
 // ---------------------------------------------------------------- The reports of a new shop
 // Plumb proposes what each column is, beside real examples from the file. A person corrects it, answers what Plumb
 // could not tell, sees the figures it gives, and says yes to each report. After that this shop is never asked again.
-const newLearning = (id) => ({ id, answers: {}, draft: null, proof: null, at: 0, yes: {}, busy: false, failed: "", turn: 0 });
+const newLearning = (id) => ({ id, answers: {}, draft: null, proof: null, at: 0, yes: {}, busy: false, failed: "", turn: 0, given: [], todo: false });
 
 /** Offer it. words for the bubble, with the button that opens the screen and, when there is one, another way on. */
 const learnOffer = (sorted, open, skip) => [S.learn.offer.title(sorted.learn.files.length), [el("p", {}, S.learn.offer.why), el("div", { class: "actions" },
@@ -1531,23 +1583,29 @@ function learnPage(state, done, back) {
   const kindOf = (r) => FITS[r.parts[0]] ? r.parts[0] : r.parts[0] === "stock" ? "items" : null;
 
   // Read again with what was said. The columns come first, the figures a moment later.
-  async function read() {
+  // before: what was answered until now. When the new answer cannot be read, that is what stands.
+  async function read(before) {
     const turn = ++state.turn;
     state.busy = true; state.proof = null; state.failed = ""; draw();
     try {
       const { draft } = await post("/api/layouts/draft", { id: state.id, answers: state.answers });
       if (turn !== state.turn) return;
-      state.draft = draft; draw();
+      state.draft = draft; before = null; draw();
       const proof = await post("/api/layouts/proof", { id: state.id });
       if (turn !== state.turn) return;
       state.proof = proof;
-    } catch (error) { if (turn === state.turn) state.failed = error.message; }
+    } catch (error) { if (turn === state.turn) { state.failed = error.message; Object.assign(state, before); } }
     if (turn === state.turn) { state.busy = false; draw(); }
   }
-  function say(r, set) {
+  const asNow = () => ({ answers: structuredClone(state.answers), given: state.given });
+  /** asked: the question this answers. Without one the person changed the report itself, and older answers about the same thing no longer say how it is. */
+  function say(r, set, asked) {
+    const before = asNow(), changed = Object.entries(set.columns ?? {}).flatMap(([h, m]) => [m, r.columns.find((c) => c.column === h)?.means]);
+    if (asked) state.given = [...state.given.filter((g) => g.key !== r.key || g.id !== asked.id), { key: r.key, set, ...asked }];
+    else state.given = state.given.filter((g) => g.key !== r.key || !("side" in set) && !changed.includes(g.about) && !Object.keys(set.columns ?? {}).some((h) => h in (g.set.columns ?? {})));
     const mine = state.answers[r.key] = structuredClone(state.answers[r.key] ?? {});
     for (const [k, v] of Object.entries(set)) mine[k] = v && typeof v === "object" ? { ...mine[k], ...v } : v;
-    read();
+    read(before);
   }
   // The AI is asked only when the person presses the button, and gets exactly what "What the AI sees" shows.
   async function askAi(r) {
@@ -1579,15 +1637,39 @@ function learnPage(state, done, back) {
     state.busy = false; draw();
   }
 
-  function question(r) {
-    const q = r.questions[0];
-    if (!q) return "";
+  // What a person still has to say, on a page of its own. An answer that was given stays there, and can be changed.
+  const reportName = (r) => r.parts.map((p, i) => i ? L.sections[p].toLowerCase() : L.sections[p]).join(T.and) || T.unknown;
+  const waiting = () => layouts().flatMap((r) => r.questions.map((q) => ({ r, q })));
+  const parts = (set) => Object.entries(set).flatMap(([k, v]) => v && typeof v === "object" ? Object.entries(v).map(([n, x]) => [k, n, x]) : [[k, null, v]]);
+  function given() {      // an answer counts while it still stands: not asked again, and not changed in the list of columns
+    const open = new Set(waiting().map(({ r, q }) => `${r.key} ${q.id}`));
+    const here = new Set(layouts().map((r) => r.key));      // a report that was left out has no answers to show, except the one that left it out
+    return state.given.filter((g) => (g.set.leave || here.has(g.key)) && !open.has(`${g.key} ${g.id}`) && parts(g.set).every(([k, n, v]) => (n === null ? state.answers[g.key]?.[k] : state.answers[g.key]?.[k]?.[n]) === v));
+  }
+  function wordsOf(r, q) {
     const name = q.id.split(":")[0], words = name === "guess" ? T.ask.guess[q.means ?? q.v.means](q.v.header) : T.ask[name](q.v);
     const hint = name === "guess" && r.columns.find((c) => c.column === q.v.header && c.by_ai !== undefined);
-    const answer = (o) => q.column && o.label !== "none" ? o.label : q.id === "stock_day" ? T.say.no_stock : T.say[o.label] ?? o.label;
-    return el("div", { class: "bubble", role: "status" }, el("div", {}, el("h3", {}, words[0]), hint ? el("p", {}, T.ai.said(hint.by_ai)) : words[1] ? el("p", {}, words[1]) : "",
-      el("div", { class: "answers" }, q.options.map((o) => el("button", { type: "button", disabled: state.busy, on: { click: () => say(r, o.set) } }, answer(o)))),
-      r.questions.length > 1 ? el("p", { class: "quiet" }, T.more(r.questions.length - 1)) : ""));
+    const answer = (o) => q.column && o.label !== "none" ? o.label : name === "guess" && o.set.columns && !Object.hasOwn(o.set.columns, q.v.header) ? T.instead(o.label) : q.id === "stock_day" ? T.say.no_stock : T.say[o.label] ?? o.label;
+    return { asks: words[0], why: hint ? T.ai.said(hint.by_ai) : words[1], answer };
+  }
+  function todo() {
+    const open = waiting(), done = given(), total = open.length + done.length, reports = [...new Set(open.map((x) => x.r))];
+    const undo = (g) => {
+      const before = asNow(), mine = state.answers[g.key];
+      for (const [k, n] of parts(g.set)) if (n === null) delete mine[k]; else delete mine[k][n];
+      state.given = state.given.filter((x) => x !== g);
+      read(before);
+    };
+    const leave = () => { state.todo = false; draw(); box.scrollIntoView({ block: "start" }); };
+    return [el("button", { class: "link", type: "button", on: { click: leave } }, T.toReports), el("h3", { class: "todoTitle", tabindex: "-1" }, S.todo.title), howFar(done.length, total, S.todo.done(done.length, total)),
+      state.busy ? el("p", { class: "proofWait", role: "status" }, state.asking ? T.ai.asking : T.rereading) : open.length || state.failed ? "" : el("p", { class: "todoEnd", role: "status" }, S.todo.allDone),
+      ...reports.map((r) => el("section", { class: "todoReport" }, el("header", {}, el("h4", {}, reportName(r)), el("span", {}, short(r.file)), el("button", { class: "link", type: "button", on: { click: () => { state.at = layouts().indexOf(r); leave(); } } }, T.seeReport)),
+        r.questions.map((q) => { const w = wordsOf(r, q); return el("div", { class: "todoItem" }, el("b", {}, w.asks), w.why ? el("p", {}, w.why) : "",
+          el("div", { class: "answers" }, q.options.map((o) => el("button", { type: "button", disabled: state.busy, on: { click: () => say(r, o.set, { id: q.id, about: q.about, asks: w.asks, said: w.answer(o) }) } }, w.answer(o))))); }), aiOffer(r))),
+      done.length ? el("section", { class: "todoReport" }, el("header", {}, el("h4", {}, S.todo.finished)), el("ul", { class: "todoDone" }, done.map((g) => el("li", {}, g.asks, " ", el("b", {}, g.said), " ",
+        el("button", { class: "link", type: "button", disabled: state.busy, "aria-label": T.changeIt(g.asks), on: { click: () => undo(g) } }, T.change))))) : "",
+      state.failed ? el("p", { class: "act", style: "white-space:pre-wrap" }, state.failed) : "",
+      open.length || state.busy ? "" : el("div", { class: "actions" }, el("button", { class: "primary", type: "button", on: { click: leave } }, T.toCheck))];
   }
 
   // What the columns give, held against what the report itself says.
@@ -1636,14 +1718,21 @@ function learnPage(state, done, back) {
     if (!state.draft) return box.replaceChildren(el("p", { class: "proofWait", role: "status" }, state.failed || T.first), state.failed ? el("button", { class: "link", type: "button", on: { click: back } }, T.back) : "");
     const list = layouts(), out = state.draft.reports.filter((r) => !r.same_as && !list.includes(r));
     state.at = Math.min(state.at, Math.max(0, list.length - 1));
+    if (state.todo) {
+      box.replaceChildren(...todo());
+      if (document.activeElement === document.body) box.querySelector(".todoTitle").focus({ preventScroll: true });      // the pressed button is gone: the keyboard goes on from the top of the list
+      return;
+    }
     const r = list[state.at], ready = list.length && list.every(agreed) && state.proof && !state.proof.stopped;
-    const kids = [el("p", { class: "quiet" }, T.intro), el("nav", { class: "learnTabs", "aria-label": T.reports }, list.map((x, i) => el("button", { type: "button", "aria-current": i === state.at ? "true" : null, on: { click: () => { state.at = i; draw(); } } },
-      el("i", { class: agreed(x) ? "yes" : x.questions.length ? "asks" : null }), el("b", {}, x.parts.map((p, i) => i ? L.sections[p].toLowerCase() : L.sections[p]).join(T.and) || T.unknown), el("span", {}, agreed(x) ? T.state.yes : x.questions.length ? T.state.asks(x.questions.length) : T.state.look))))];
+    const open = waiting().length, answered = given().length, sure = list.filter(agreed).length;
+    const kids = [suggestionBox(S.todo.waits(open), answered, open + answered, () => { state.todo = true; draw(); box.scrollIntoView({ block: "start" }); }) ?? "", el("p", { class: "quiet" }, T.intro),
+      list.length ? howFar(sure, list.length, T.confirmed(sure, list.length)) : "", el("nav", { class: "learnTabs", "aria-label": T.reports }, list.map((x, i) => el("button", { type: "button", "aria-current": i === state.at ? "true" : null, on: { click: () => { state.at = i; draw(); } } },
+      el("i", { class: agreed(x) ? "yes" : x.questions.length ? "asks" : null }), el("b", {}, reportName(x)), el("span", {}, agreed(x) ? T.state.yes : x.questions.length ? T.state.asks(x.questions.length) : T.state.look))))];
     if (r) {
       const same = state.draft.reports.filter((x) => x.same_as === r.file).length, lines = ["sales", "purchases"].includes(r.parts[0]) && !r.adds.length;
       kids.push(el("header", { class: "learnHead" }, el("h3", {}, r.parts.length ? T.looks[r.adds.length ? "invoices" : r.parts.length > 1 ? "items_stock" : r.parts[0]] : T.unsure),
         el("p", {}, short(r.file) + (same ? T.andMore(same) : ""), lines ? [" ", el("button", { class: "link", type: "button", disabled: state.busy, on: { click: () => say(r, { side: r.parts[0] === "sales" ? "purchases" : "sales" }) } }, T.other[r.parts[0]])] : "")),
-        question(r), aiOffer(r), figures(r), ...columns(r),
+        r.questions.length ? "" : aiOffer(r), figures(r), ...columns(r),
         el("div", { class: "actions" }, r.parts.length ? el("button", { class: agreed(r) ? "link" : "primary", type: "button", disabled: state.busy || r.questions.length > 0 || agreed(r) || !state.proof || Boolean(state.proof.stopped), on: { click: () => {
           state.yes[r.key] = mark(r);
           const next = list.findIndex((x) => !agreed(x));
@@ -2272,7 +2361,7 @@ function draw() {
   } else if (d === "accuracy") {
     sectionKey = "accuracy";
     title = S.accuracy.title;
-    view = accuracyPage();
+    view = accuracyPage(s === "suggestions");
     document.title = `${title} · ${S.product}`;
   } else if (isItem) {
     sectionKey = "items";

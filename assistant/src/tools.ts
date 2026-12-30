@@ -488,8 +488,8 @@ export const TOOLS: ToolDef[] = [
 ];
 
 /** Check the role, write the audit entry, then run the tool. Returns text for the model. */
-/** What is wrong with a tool's input, or null. Claude is held to the schema by its own API; other models and
- *  MCP clients are not, and a misspelt filter that was quietly ignored would answer a wider question than asked. */
+/** What is wrong with a tool's input, or null. Neither DeepSeek nor an MCP client is
+ *  held to the schema, and a misspelt filter that was quietly ignored would answer a wider question than asked. */
 export function inputProblem(schema: { properties?: unknown }, input: Input): string | null {
   const known = (schema.properties ?? {}) as Record<string, { type?: string | string[]; enum?: unknown[] }>;
   for (const [name, value] of Object.entries(input ?? {})) {

@@ -12,6 +12,9 @@ sides is asked once each, so a change that spoils an answer only now and then ca
 
 The result goes to the Accuracy page, where a person says yes or no. Nothing is changed here.
 It asks each question at least twice, four at a time. Needs what run.py needs.
+
+A word for a column in files is tried without any AI, in under a minute: on the reports of three made-up shops (evals/columns.py)
+it is put on every column in turn, also where it does not belong, and Plumb reads them with and without the word.
 """
 import atexit, datetime as dt, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -47,6 +50,28 @@ def middle(tries, good):
     return most, next(t for t in tries if good(t) == most)
 
 
+def try_column_word(name, shop, change, stamp, folder, path):
+    import columns
+    from layout_learner import learned_words
+    word, means = re.fullmatch(r"- (.+) = (\w+)", change["line"]).groups()
+    print(f"Trying '{word}' = {means} on the made-up shops. No AI is asked.", flush=True)
+    aimed, elsewhere = columns.try_word(word, means, *(learned_words(os.path.join(folder, side, "column-words.md")) for side in ("before", "after")))
+    if not aimed: sys.exit(f"No made-up report has a column for {means}, so this word cannot be tried.")
+    row = lambda where, is_, was, now: {"id": "column", "question": where, "before": was, "after": now, "wrong": [] if now == is_ else [f"should be {is_ or 'left open'}, not {now or 'left open'}"]}
+    broke = [row(f"{t['where']}: '{h}'", is_, was, now) for t in aimed + elsewhere for h, is_, was, now in t["lost"]]
+    right = lambda side: sum(t[side] == means for t in aimed)
+    result = {"id": name, "shop": shop, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "model": None, "print": stamp, "questions": len(aimed), "before": right("before"), "after": right("after"),
+              "elsewhere": len(elsewhere), "asked": sum(t["after"] == means for t in elsewhere), "broke": broke, "fixed": [], "words": {"before": 0, "after": 0}, "loose": {"before": 0, "after": 0}, "skipped": [],
+              "aim": [{**row(t["where"], means, t["before"], t["after"]), "met_before": t["before"] == means, "met_after": t["after"] == means, "words_before": 0, "words_after": 0} for t in aimed]}
+    print(f"On a column that does mean {means}: recognised {result['before']} of {len(aimed)} times without the word, {result['after']} with it.")
+    print(f"On a column that means something else: {len(elsewhere)} times. Plumb asked 'is this {means}?' {result['asked']} times. Went wrong: {len(broke)}.")
+    for b in broke[:10]: print(f"  {b['question']} was {b['before'] or 'left open'}, now {b['after'] or 'left open'}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=1)
+    print("Now open Accuracy in the web app to say yes or no.")
+
+
 def main():
     words = [a for a in sys.argv[1:] if not a.startswith("--")]
     if len(words) != 2:
@@ -54,9 +79,6 @@ def main():
         print("Waiting:", *[f"  {c['id']}: {c['line'] or 'takes out: ' + c['was']}" for c in waiting()] or ["  none"], sep="\n")
         return
     name, shop, quick = *words, "--quick" in sys.argv
-    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
-    if not url:
-        sys.exit("put DATABASE_URL in .env.local")
     change = next((c for c in waiting() if c["id"] == name and c.get("shop", shop) == shop), None)
     other = next((c for c in waiting() if c["id"] == name), None)
     if other and not change:
@@ -69,16 +91,20 @@ def main():
     if made.returncode:
         sys.exit(made.stderr.strip())
     stamp = json.loads(made.stdout.strip().split("\n")[-1])["print"]
+    path = os.path.join(HERE, "reports", f"change-{name}-{re.sub(r'[^a-zA-Z0-9]+', '-', shop)}.json")
+    if not quick and os.path.exists(path):
+        os.remove(path)      # the test before this one no longer counts, however this one ends
+    if change["part"] == "columnWords":
+        return try_column_word(name, shop, change, stamp, folder, path)
+    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
+    if not url:
+        sys.exit("put DATABASE_URL in .env.local")
     aim = change["aim"]
     asks = aim.get("ask", [])      # real questions this suggestion came from: nobody wrote their right answer down, so only the aim is measured
     cases = [c for c in load_cases(shop) if not quick or c["id"] in aim["questions"]] + [{**a, "check": "aim"} for a in asks]
     lost = set(aim["questions"]) - {c["id"] for c in cases}
     if lost:
         sys.exit(f"questions.yaml has no question called {', '.join(sorted(lost))}")
-
-    path = os.path.join(HERE, "reports", f"change-{name}-{re.sub(r'[^a-zA-Z0-9]+', '-', shop)}.json")
-    if not quick and os.path.exists(path):
-        os.remove(path)      # the test before this one no longer counts, however this one ends
 
     def one(case):
         item = (query(url, shop, case["item_sql"]) or [None])[0] if case.get("item_sql") else None
