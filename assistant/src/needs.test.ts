@@ -84,3 +84,17 @@ test("asked again: the same need after an answer that was not whole, or nearly t
   assert.equal(askedAgain("only the ones at zero", need("what_to_buy", "answered"), before("what is running out", need("what_to_buy", "answered"))), false);
   assert.equal(askedAgain("the tiles", need("item", "answered"), before("do we have it", need("item", "partly", "unclear"))), false);
 });
+
+test("profit is locked and debts are not imported, also when Plumb forgets to say so", () => {
+  const profit = readNeed("money | not_answered | - | -", [], null, false, "profit this month?");
+  assert.deepEqual([profit.need, profit.reason, profit.missing], ["money", "locked", "cost prices"]);
+  assert.deepEqual([readNeed(null, [], null, false, "Siapa yang belum bayar?").reason], ["not_imported"]);
+  assert.equal(readNeed("money | not_answered | - | -", [], null, false, "revenue in 2031?").reason, null);
+  assert.equal(readNeed("sales | not_answered | old_data | -", [], null, false, "sales of our best customers today").reason, "old_data");
+  const again = (q: string, line: string | null = "other | not_answered | - | -") => readNeed(line, [], null, false, q, profit);
+  assert.deepEqual([again("that's not what I asked").need, again("bukan itu yang saya tanya", null).reason], ["money", "locked"]);
+  assert.equal(again("that is not what I asked", "money | not_answered | - | -").reason, "locked");
+  for (const q of ["thanks", "hello", "never mind", "thanks, that's all for today", "can you make a poster?", "What was revenue last month?"]) assert.equal(again(q).reason, null, q);
+  for (const q of ["Untung ada kamu, stok cermin berapa?", "a customer needs 10 mirrors"]) assert.equal(readNeed("other | not_answered | - | -", [], null, false, q, profit).reason, null, q);
+  assert.equal(readNeed("other | not_answered | - | -", [], null, false, "hm?", { ...profit, result: "answered", reason: null }).need, "other");
+});

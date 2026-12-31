@@ -39,9 +39,12 @@ async function reply(ai: Ai, session: Session, talk: Conversation, question: str
     console.error(`  [tool] ${call.tool} ${JSON.stringify(call.input)}${call.outcome === "ok" ? "" : ` (${call.outcome})`}`);
     if (process.env.PLUMB_SHOW_RESULTS) console.error(`  [result] ${a.results[i]}`);   // the evals use this to trace every number
   });
+  if (a.dates && process.env.PLUMB_SHOW_RESULTS) console.error(`  [result] dates ${JSON.stringify(a.dates)}`);   // given with every question
   if (a.word) console.error(`  [word] ${a.word.said} | ${a.word.item} | ${a.word.item_name}`);   // the app asks the owner; here it is only shown
   if (a.wordRefused) console.error(`  [word refused] ${a.wordRefused}`);
   for (const s of a.slips) console.error(`  [slip] ${ai.provider} called ${s}, which is no tool, and was told so`);
+  if (a.stopped) console.error(`  [stopped] ${a.stopped}`);   // declined or cut off: what is printed is no answer
+  if (a.asWritten) console.error(`  [as written] ${a.asWritten.replace(/\s+/g, " ")}`);   // code put something right in the text
   if (earlier) console.error(`  [earlier answer] ${a.text.replace(/\s+/g, " ")}`);   // only the last answer is the output
   else console.log(a.text);
   for (const n of a.next) console.error(`  [next] ${n.tool} | ${n.question}`);

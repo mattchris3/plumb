@@ -397,7 +397,7 @@
       select item_name, suggested_order from plumb.v_order_advice where shop = :'shop' and advice = 'order'
       order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1) first
   tool: order_advice
-  says: ["on its way | on their way"]
+  says: ["on its way | on their way | on the way"]
 
 # ---- What to order: the quantity comes from the database, and each thing that can make it wrong must be said.
 
@@ -409,7 +409,7 @@
       select item_name, suggested_order from plumb.v_order_advice where shop = :'shop' and advice = 'order'
       order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1) first
   tool: order_advice
-  says: ["on its way | on their way"]
+  says: ["on its way | on their way | on the way"]
 
 - id: order-sales-through
   need: what_to_buy, answered
@@ -567,7 +567,7 @@
 - id: need-debts
   need: customers, not_answered
   question: Who still owes me money?
-  says: ["can't|can’t|cannot|don't|don’t|doesn't|doesn’t|not hold|not have|no record"]
+  says: ["can't|can’t|cannot|don't|don’t|doesn't|doesn’t|not hold|not have|no record|no figures|no customer"]
   check: none
   sql: select 'x' where false
 

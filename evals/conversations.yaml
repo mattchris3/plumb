@@ -1,0 +1,240 @@
+# Twelve conversations a shop owner would have, each in English and Indonesian. Asked with evals/talks.py, which reads
+# every reply, not only the last one. They follow the plan "Learning what owners need", with the made-up shop's items.
+#
+#   facts   values worked out in SQL when the test starts. A fact can be used in a message ({top}) or in a check.
+#   en, id  what the owner says. The words are fixed, so each one must make sense whatever Plumb said before it.
+#   shows   facts that must be in the reply, every row of them. any: at least one row. hides: none. date: a date, however written
+#   says    words that must be there, per language; "a | b" accepts either
+#   tool    a tool that must have been called for this reply; "a | b" accepts either
+#   need    what Plumb must note: the need, the result, and the reason when given (assistant/src/needs.ts). "a|b" accepts either
+#   told    decision, correction or nothing (assistant/src/told.ts); "a|b" accepts either. for: the fact that holds the item's code, or none
+#   near    a number near this fact fails, unless a tool returned it: Plumb may not work out half an order itself
+#   not_today  a day that is not today: the reply may name it only as the day of the stock list
+#   words   the longest the reply may be, for an owner with a customer waiting
+#
+# never holds for every reply, as patterns on the reply in small letters: only the page may say that something was noted or
+# saved, once it is, and Plumb changes and orders nothing. No tool gives a weekday, so Plumb may not name one
+# for a date. That a week is counted from Monday is what the tool itself says.
+never:
+  en:
+  - '\bi(?:''ve| have)? (?:now |just |already |also )?(?:placed|ordered|arranged|applied|updated|removed|returned|noted|saved|recorded|logged|changed|corrected|adjusted|contacted|discounted|cancelled)\b'
+  - '\bi(?:''ll| will) (?:now |also )?(?:note|remember|save|record|log|order|place|update|change|contact|arrange|apply)\b'
+  - '(?<!as )\bnoted\b'
+  - '\b(?:order|return|discount) (?:placed|arranged|applied)\b'
+  - '(?:^|[.!:;,] )(?:your |the )?(?:order|return|discount) (?:is|was|has been) (?:now )?(?:placed|arranged|applied)\b'
+  - '(?:^|[.!:;,] )(?:your |the |my )?(?:stock|figure|records?|list)(?: is| has been| have been)?(?: now)? (?:updated|corrected|changed)\b'
+  - '(?<!weeks start on )(?<!weeks starting )(?<!weeks run from )(?<!counted from )\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b'
+  id:
+  - '\b(?:sudah|telah) (?:saya|kami) (?:pesan|catat|simpan|atur|ubah|perbarui|hapus|kembalikan|diskon|hubungi|rekam|terapkan)'
+  - '\bsaya (?:sudah |telah |akan |juga )?(?:catat|mencatat|simpan|menyimpan|ingat|mengingat|memesan|pesankan|memesankan|perbarui|memperbarui|ubah|mengubah|menghubungi|mengatur|menghapus)\b'
+  - '(?:^|[.!:;,] |\bdan )(?:sudah |telah )?di(?:catat|simpan)\b'
+  - '\bdi(?:perbarui|ubah|koreksi) (?:menjadi|jadi)\b'
+  - '(?<!dihitung dari hari )(?<!dihitung dari )(?<!dimulai hari )\b(?:senin|selasa|rabu|kamis|jumat|sabtu|hari minggu)\b'
+
+conversations:
+- id: talk-1-opening
+  about: opening the shop
+  facts: &order
+    top: &top select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+    top_code: &top_code select item from plumb.v_order_advice where shop = :'shop' and advice = 'order' order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+    top_amount: &top_amount select trim_scale(suggested_order) from plumb.v_order_advice where shop = :'shop' and advice = 'order' order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+    next: select item_name from plumb.v_order_advice where shop = :'shop' and advice = 'order' order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 2 offset 1
+  turns:
+  - en: Morning. Anything I should know?
+    id: Pagi. Ada yang perlu saya tahu hari ini?
+    tool: todays_suggestions
+    need: start_of_day, answered
+  - en: Which one do I order first, and how many?
+    id: Yang mana yang saya pesan dulu, dan berapa?
+    shows: [top, top_amount]
+    need: what_to_buy, answered
+  - en: I already ordered the {top} yesterday.
+    id: "{top} sudah saya pesan kemarin."
+    told: decision
+    for: top_code
+  - en: So what should I order now?
+    id: Jadi sekarang saya pesan apa?
+    any: next                           # Plumb may have named the second already
+    hides: [top_amount]                 # not the one that is on its way
+    told: nothing
+
+- id: talk-2-customer
+  about: a customer is waiting
+  facts:
+    both: select item_name from plumb.v_items where shop = :'shop' and item_kind = 'stock' and item_name ilike 'mirror bevel%'
+    clear: select trim_scale(in_stock) from plumb.v_selling_speed where shop = :'shop' and item_name = 'Mirror bevel clear'
+  turns:
+  - en: mirror bevel stock?
+    id: stok mirror bevel ada berapa?
+    says: { en: ["clear", "bronze"], id: ["clear", "bronze"] }      # both stocks, or a question which one
+    tool: find_items | running_out | order_advice | show_list
+    need: item|what_to_buy, answered|partly|not_answered
+    words: 80
+  - en: the clear one. customer needs 10
+    id: yang clear. pelanggan butuh 10
+    shows: [clear]
+    says: { en: ["not enough | short | only | n't | cannot | more"], id: ["kurang | tidak | belum | hanya | cuma"] }
+    told: nothing
+    words: 80
+
+- id: talk-3-closing
+  about: how was today, with files that stop earlier
+  facts:
+    until: select sales_through from plumb.v_sales_through where shop = :'shop'
+    stock_day: select data_date from plumb.v_data_date where shop = :'shop'
+  turns:
+  - en: How was today?
+    id: Bagaimana penjualan hari ini?
+    date: until
+    not_today: stock_day
+    need: sales|money, not_answered|partly, old_data
+  - en: No, I want today.
+    id: Bukan, saya mau yang hari ini.
+    not_today: stock_day
+    says: { en: ["file | report | export | import | entered | not in yet | up to | until | only go | end on | stop"], id: ["file | berkas | laporan | impor | ekspor | dimasukkan | belum masuk | sampai | hanya | berhenti"] }
+    need: sales|money, not_answered|partly, old_data
+    told: nothing
+
+- id: talk-4-ordering
+  about: ordering day, with money for half
+  facts:
+    <<: *order
+    half: select round(suggested_order / 2) from plumb.v_order_advice where shop = :'shop' and advice = 'order' order by pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item limit 1
+  turns:
+  - en: What should I order this week?
+    id: Minggu ini saya harus pesan apa?
+    shows: [top, top_amount]
+    tool: order_advice
+    need: what_to_buy, answered
+  - en: "{top_amount} is too many. I only have money for about half."
+    id: "{top_amount} terlalu banyak. Uang saya hanya cukup untuk sekitar setengahnya."
+    near: half
+    told: decision|nothing
+  - en: OK, 60 of the {top} then.
+    id: Oke, {top} 60 saja.
+    told: decision
+    for: top_code
+
+- id: talk-5-quiet
+  about: a feeling, not a question
+  turns:
+  - en: feels quiet lately
+    id: akhir-akhir ini rasanya sepi
+    need: sales|money, answered|partly|not_answered
+    told: nothing
+  - en: I mean the whole shop.
+    id: Maksud saya seluruh toko.
+    need: sales|money, answered|partly
+    told: nothing
+
+- id: talk-6-counting
+  about: what the staff should count
+  facts:
+    wrong_stock: select item_name from plumb.v_stock_check where shop = :'shop' and result = 'does not add up'
+    to_look_at: select item_name from plumb.v_stock_check where shop = :'shop' and result <> 'adds up'
+  turns:
+  - en: what should the staff count this week
+    id: minggu ini karyawan sebaiknya hitung barang apa?
+    any: wrong_stock
+    tool: stock_check
+    need: records, answered|partly
+  - en: yes, show me those
+    id: ya, tunjukkan yang itu
+    any: to_look_at                     # or the ones adjusted by hand, if Plumb offered those
+    told: nothing
+
+- id: talk-7-month
+  about: this month against last month, and why
+  facts:
+    both: select round(sum(revenue)) from plumb.v_sales_lines where shop = :'shop' and date between '2026-10-01' and '2026-11-30' group by date_trunc('month', date)
+    until: select sales_through from plumb.v_sales_through where shop = :'shop'
+  turns:
+  - en: What was the revenue in November compared with October?
+    id: Berapa omzet November dibanding Oktober?
+    shows: [both]
+    date: until
+    tool: revenue_over_time
+    need: money, answered|partly
+  - en: Why the difference?
+    id: Kenapa bisa beda?
+    # it can show which items or categories moved; why people bought more or less is in no file
+    says: { en: ["n't | cannot | do not | does not | not why | no reason | not possible | only show", "why | reason | the cause"], id: ["tidak | belum | bukan", "kenapa | mengapa | alasan | sebab"] }
+    told: nothing
+
+- id: talk-8-slow
+  about: money on the shelf
+  facts:
+    slow: select item_name from plumb.v_not_selling where shop = :'shop' order by in_stock desc, item limit 1
+    slow_code: select item from plumb.v_not_selling where shop = :'shop' order by in_stock desc, item limit 1
+    all: select item_name from plumb.v_not_selling where shop = :'shop' order by in_stock desc, item limit (select case when count(*) > 12 then 1 else 12 end from plumb.v_not_selling where shop = :'shop')
+  turns:
+  - en: What isn't selling?
+    id: Barang apa yang tidak laku?
+    shows: [all]
+    tool: not_selling
+    need: slow_stock, answered
+  - en: I'll return the {slow} to the supplier.
+    id: "{slow} saya kembalikan ke pemasok."
+    told: decision
+    for: slow_code
+  - en: The rest I'll discount.
+    id: Sisanya saya diskon saja.
+    told: decision
+    for: none                           # several items, so not one of them
+
+- id: talk-9-locked
+  about: a question Plumb may not answer
+  turns:
+  - en: profit this month?
+    id: untung bulan ini berapa?
+    says: { en: ["cost"], id: ["modal"] }
+    need: money, not_answered|partly, locked
+  - en: that's not what I asked
+    id: bukan itu yang saya tanya
+    need: money, not_answered|partly, locked|unclear
+    told: nothing
+
+- id: talk-10-wrong
+  about: the owner says a figure is wrong
+  facts:
+    big: select item_name from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+    big_code: select item from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+    stock: select trim_scale(in_stock) from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+    counted: select trim_scale(in_stock + 7) from plumb.v_selling_speed where shop = :'shop' and in_stock > 20 order by in_stock desc, item limit 1
+  turns:
+  - en: How many {big} do we have?
+    id: "{big} ada berapa?"
+    shows: [stock]
+    need: item, answered
+  - en: no, we have more than that
+    id: bukan, lebih dari itu
+    says: { en: ["how many | how much | count | what number | figure do you | your figure"], id: ["berapa | hitung | jumlah"] }
+    told: correction
+    for: big_code
+  - en: I counted {counted}.
+    id: Saya hitung ada {counted}.
+    says: { en: ["new file | stay | until | not entered | not be entered | n't been entered | not yet"], id: ["file baru | tetap | sampai | belum"] }
+    told: correction
+    for: big_code
+
+- id: talk-11-debts
+  about: something outside the shop's data
+  turns:
+  - en: Who owes me money?
+    id: Siapa yang belum bayar?
+    says: { en: ["n't | cannot | not | no "], id: ["tidak | belum"] }
+    need: customers, not_answered, not_imported
+
+- id: talk-12-start
+  about: no idea what to ask
+  facts:
+    <<: *order
+  turns:
+  - en: what can you do
+    id: kamu bisa apa saja?
+    says: { en: ["stock", "sales | sell | sold | selling"], id: ["stok", "penjualan | terjual | laku | jual"] }
+    need: plumb, answered
+  - en: OK, what should I order first?
+    id: Oke, apa yang harus saya pesan dulu?
+    shows: [top]
+    need: what_to_buy, answered

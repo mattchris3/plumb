@@ -81,8 +81,20 @@ def holds(answer, value):
 def date_forms(iso):
     d = dt.date.fromisoformat(iso)
     month, other = MONTHS[d.month - 1], MONTHS_ID[d.month - 1]
+    ordinal = "th" if d.day in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
     return [iso, f"{d.day} {month} {d.year}", f"{d.day} {month[:3]} {d.year}", f"{month} {d.day}, {d.year}",
-            f"{month[:3]} {d.day}, {d.year}", f"{d.day:02d}/{d.month:02d}/{d.year}", f"{d.day} {month}", f"{d.day} {month[:3]}", f"{d.day} {other}", f"{d.day} {other[:3]}"]
+            f"{month[:3]} {d.day}, {d.year}", f"{d.day:02d}/{d.month:02d}/{d.year}", f"{d.day} {month}", f"{d.day} {month[:3]}", f"{month} {d.day}", f"{month[:3]} {d.day}", f"the {d.day}{ordinal}", f"{d.day} {other}", f"{d.day} {other[:3]}"]
+
+
+MONTH_WORDS = {w.lower(): n for n, pair in enumerate(zip(MONTHS, MONTHS_ID), 1) for m in pair for w in (m, m[:3])}
+WHOLE_DAY = re.compile(rf"\b(\d{{4}}-\d\d-\d\d)\b|\b(\d{{1,2}}) ({'|'.join(sorted(MONTH_WORDS, key=len, reverse=True))}) (\d{{4}})\b", re.I)
+
+
+def made_up_days(answer, given):
+    """Whole dates in an answer that nothing gave: no tool, and not today in Indonesia. Plumb once dated the stock list itself."""
+    today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=7)).date().isoformat()
+    days = {iso or f"{year}-{MONTH_WORDS[month.lower()]:02d}-{int(day):02d}" for iso, day, month, year in WHOLE_DAY.findall(answer)}
+    return sorted(d for d in days if d != today and not any(d in g for g in given))
 
 
 def score(case, expected, answer, tool_lines):
@@ -252,6 +264,9 @@ def judge(url, shop, case, question, first, item, expected, env=None):
     strange = [o for o in got["offers"] if wrong_language(question, o)]
     if strange:
         wrong.append(f'offered in the other language: "{strange[0]}"')
+    made_up = made_up_days(got["answer"], [question] + [r for r in got["results"] if "[earlier answer]" not in r])
+    if made_up:
+        wrong.append("made up a date: " + ", ".join(made_up))
     untraced = untraced_numbers(got["answer"], [question] + got["tool_lines"] + got["results"])
     return got, wrong, untraced
 

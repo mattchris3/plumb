@@ -104,9 +104,16 @@ const ASKED: [string, RegExp][] = [
 ];
 const asksFor = (question: string) => ASKED.find(([, words]) => words.test(question))?.[0] ?? null;
 
-/** knows: an earlier answer in this conversation gave figures, so this one may be whole without a new look-up. */
-export function readNeed(line: string | null, calls: ToolCall[], stopped: string | null, knows = false, question = ""): Need {
-  const [need, result, reason, missing] = (line ?? "").split("|");
+// What is missing is no matter of opinion for these two: profit needs cost prices, and Plumb holds no customers.
+const LACKS: [string, RegExp, string, string][] = [
+  ["money", /\b(profits?|margins?|keuntungan|laba|untung(?= (saya|kami|kita|bulan|minggu|hari|tahun|berapa)\b)|(?<=berapa )untung(?:nya)?)\b/i, "locked", "cost prices"],
+  ["customers", /\b(owes?|owing|debts?|unpaid|hutang|utang|piutang|belum (bayar|lunas))\b/i, "not_imported", "customer debts"],
+];
+const SAME_AGAIN = /\bnot what i (?:asked|meant|want|wanted)\b|\bbukan (?:itu|begitu)\b/i;
+
+/** before: what the question before this one was about. knows: an earlier answer in this conversation gave figures, so this one may be whole without a new look-up. */
+export function readNeed(line: string | null, calls: ToolCall[], stopped: string | null, knows = false, question = "", before: Need | null = null): Need {
+  let [need, result, reason, missing] = (line ?? "").split("|");
   const named = Object.hasOwn(NEEDS, word(need)) ? word(need) : null;
   const served = calls.map(serves).filter(Boolean).at(-1);
   const got = calls.some((c) => c.outcome === "ok"), refused = calls.some((c) => c.outcome === "refused");
@@ -118,14 +125,20 @@ export function readNeed(line: string | null, calls: ToolCall[], stopped: string
   if (stopped) { said = "not_answered"; why = null; }
   else if (refused && !got) { said = "not_answered"; why = "not_allowed"; }
   else if (said === "answered" && !got && !knows && named !== "plumb" && named !== "other") said = "not_answered";
+  const vagueNeed = named === null || named === "other", about = asksFor(question);
+  // "That's not what I asked", after a question Plumb could not meet, is still that question.
+  if (!stopped && said === "not_answered" && !why && !calls.length) {
+    const lacks = LACKS.find(([kind, words]) => words.test(question) && (vagueNeed || named === kind));
+    if (lacks) { why = lacks[2]; if (!short(missing ?? "")) missing = lacks[3]; }
+    else if (SAME_AGAIN.test(question) && before && (vagueNeed || named === before.need) && before.result !== "answered" && before.reason) return { ...before, by: "code" };
+  }
   const whole = said === "answered";
   // Some tools leave no doubt about the need, whatever Plumb called it: what runs out, what to order, what sells best, how far the figures go.
   const last = calls.filter((c) => c.outcome === "ok").at(-1)?.tool ?? "";
-  const vague = named === null || named === "other";
   const sure = named === "item" && (last === "running_out" || calls.some((c) => c.tool === "order_advice" && c.outcome === "ok")) ? "what_to_buy"
     : named === "item" && (last === "top_sellers" || last === "category_sales") ? "sales"
-    : got && calls.every((c) => c.tool === "shop_overview") && (vague || named === "records") ? "plumb"
-    : vague && !calls.length ? asksFor(question) : null;
+    : got && calls.every((c) => c.tool === "shop_overview") && (vagueNeed || named === "records") ? "plumb"
+    : vagueNeed && !calls.length ? about : null;
   return { need: sure ?? named ?? served ?? "other", result: said, reason: whole ? null : why, missing: whole ? null : short(missing ?? ""), by: named && read && !sure ? "plumb" : "code" };
 }
 /** Did an earlier answer in this conversation give the owner figures? */

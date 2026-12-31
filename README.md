@@ -87,6 +87,9 @@ This is an early version. Everything below runs on made-up data that ships with 
 - `questions.yaml` holds questions with the correct answer worked out directly in SQL.
   `run.py` asks each one through the real command line and reports the pass rate, what failed,
   and tokens and time per question.
+- `conversations.yaml` holds twelve conversations an owner would have, such as a customer waiting or a figure they do not
+  believe. `talks.py` holds each one in English and Indonesian and checks every reply, not only the last.
+  `test_talks.py` checks the checks, with good and bad replies written by hand and no AI.
 
 **Learning from real use** (`assistant/src/checks.ts`, `review.ts`)
 - Every answer Ask Plumb gives is saved with its question and tool calls, and checked on the spot:
@@ -194,6 +197,7 @@ Put `DATABASE_URL` and `DEEPSEEK_API_KEY` in `.env.local` (see `.env.example`).
 
     cd .. && python3 evals/run.py "toko contoh" --dry    # the questions and their correct answers
     python3 evals/run.py "toko contoh"                   # ask them all and score the answers
+    python3 evals/talks.py "toko contoh"                 # twelve whole conversations, in English and Indonesian
     python3 evals/compare.py                             # changes to how Plumb talks that wait for a test
 
 To read a retailer's own exports into the standard:

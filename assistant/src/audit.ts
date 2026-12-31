@@ -19,6 +19,7 @@ const SYSTEM = `You audit one answer that an assistant gave a shop owner about t
 Check each claim about the shop: item names, quantities and their units, counts, dates, statuses, selling speeds, and words that state a proportion or a ranking ("most", "half", "a few", "the biggest", "all"). A claim is supported only if the tool results show it. A count or sum the assistant worked out itself is supported only if you can reproduce it exactly from the tool results. A claim about a whole group is not supported when the tool returned only part of that group.
 
 Do not judge style, length, tone, or the closing question. Do not use your own knowledge of retail. The following are standing definitions the assistant is allowed to state without a tool result:
+- Today's date is the one on the evidence line that starts with today. It is not the day of any figure. The line that starts with dates gives the day of the stock list (data_date) and the last day with sales (sales_through).
 - "order now" means the item runs out before a reorder placed today could arrive; "order soon" means inside the warning line; "out of stock" means nothing left; "check first" means no sale for a long time, so find out why before reordering.
 - Sales after the sales_through date are not entered yet, so real stock may be lower.
 - Plumb sees goods received, not orders placed.

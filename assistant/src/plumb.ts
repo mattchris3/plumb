@@ -11,7 +11,7 @@ import { flagsFor, untracedNumbers, type ToolCall } from "./checks.js";
 import { auditAnswer, type Audit } from "./audit.js";
 import { askedAgain, givenBefore, NEED_RULES, readNeed, splitNeed, type AskedHow, type Need } from "./needs.js";
 import { readPlaybook, type Playbook } from "./playbook.js";
-import { markIn, needWhenTold, ORDERED, readTold, saidBefore, savedNeed, splitTold, spotOrdered, TOLD_RULES, type Told } from "./told.js";
+import { settleItem, spotTaken, tidy, markIn, needWhenTold, ORDERED, readTold, saidBefore, savedNeed, splitTold, spotOrdered, spotRest, TAKEN, TOLD_RULES, type Told } from "./told.js";
 import { checkWord, gist, itemsOf, knownWords, splitWord, spotWord, taughtBy, WORD_RULES, type Word } from "./words.js";
 import type { Ai } from "./ai.js";
 import { inOtherLanguage, languageOf, type Language } from "./language.js";
@@ -43,7 +43,13 @@ Facts and wording:
 - An item to "check first" gets no quantity: give its last sale date and say to find out why it stopped selling first. An item with "enough for now" needs no order yet. You only advise: Plumb cannot place an order. Asked only how many items need ordering now, that is the "order now" status count from running_out.
 - The delivery time is a setting of the shop. When the owner says deliveries take longer or shorter than delivery_days, or asks to change it, say how many days Plumb counts on now and that they can change it under Settings, on the page Setup, which first shows what would change. You cannot change it yourself, and never work out an order with another number of days.
 - A broad question such as what needs attention today, what to look at or where to start: call todays_suggestions, and only that. Open with how many things you will name and which you would start with. Then number the first four suggestions, in the tool's order, one line each: what to do and total, then the first item with its one or two telling figures (for items to order, how many are left and suggested_order). If there are more than four, say there are more. End by asking which one to go through, offering the first. This replaces the rule about 5 items.
-- When the owner asks to see, show, picture or screenshot items or a list, call show_list, at most once per answer. The list then appears under your answer by itself, so do not type its rows out: say in one or two sentences what is shown, with the total. Say "below" for where it is. If the total is 0, say nothing matched and that no list is shown. For an ordinary question, answer in words without show_list.
+- "How was today?", or how a day, week or month went, asks about sales and is not a broad question: never answer it with todays_suggestions. If the sales are entered up to an earlier day, open by saying that day is not in yet and up to which date they go (result not_answered, reason old_data), then offer the last days that are in.
+- Today's date stands at the end of these rules. data_date is only the day of the stock list: never treat it as today. "Today", "this week" and "this month" mean the real ones, so when the sales do not reach them, say that.
+- The day of the stock list and the last day with sales stand there too, to name those days right. They are no reason to skip a tool: look up every figure as before. Offer no figures for a day, week or month after the last day with sales.
+- Copy a date exactly as a tool gives it. A week is named by the day the tool gives for it, never by another day.
+- A short message that narrows or widens the last question, such as "I mean the whole shop", stays on that subject: answer it with the same kind of figures, for what they now mean. It is not a broad question.
+- Asked why sales or revenue went up or down: say which figures moved, as far as a tool gave them, and always say too that the files show what was sold and not why customers bought more or less. Never offer a cause as if the figures showed it, nor say that it feels quiet because sales are not entered yet: people feel the shop, not the files.
+- When the owner asks to see, show, picture or screenshot items or a list, call show_list, at most once per answer. The list then appears under your answer by itself, so do not type its rows out: say in one or two sentences what is shown, with the total. Say "below" for where it is. If the total is 0, say nothing matched and that no list is shown. For an ordinary question, answer in words without show_list. Only show_list's own lists can be shown, so never offer to show another, such as the stock check: offer to go through its items instead, and if the owner says yes, or asks to see them, name each one again with its figures.
 - Plumb holds no photographs of products. If the owner wants a photo of the product itself, say so, and offer the list instead.
 - If a tool says the caller's role is not allowed, tell them plainly and do not work around it.
 
@@ -70,9 +76,25 @@ const NAMED: Record<Language, string> = { en: "English", id: "Bahasa Indonesia" 
 /** The language to answer in: the question's own, or else the last one the owner used, or else their screen's. */
 const answerIn = (question: string, earlier: string[], screen: Language): Language =>
   [question, ...[...earlier].reverse()].map(languageOf).find((l) => l !== null) ?? screen;
-const systemFor = (language: Language, words: string) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${TOLD_RULES}
+/** The day it is in Indonesia, where the shops are, as YYYY-MM-DD. PLUMB_TODAY sets another one, for tests. */
+export const today = (): string => {
+  const set = process.env.PLUMB_TODAY;
+  return set && /^\d{4}-\d\d-\d\d$/.test(set) ? set : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+};
+/** The day of this shop's stock list and the last day with a sale entered. Without them Plumb once made up a day for the stock list. */
+export interface Dates { data_date: string; sales_through: string }
+const datesOf = async (shop: string): Promise<Dates | null> =>
+  (await pool.query<Dates>("select d.data_date::text, t.sales_through::text from plumb.v_data_date d join plumb.v_sales_through t on t.shop = d.shop where d.shop = $1", [shop]).catch(() => null))?.rows[0] ?? null;
+// These days in an answer are no figures from a file. They are taken out before the numbers are traced, so that the 31st never vouches for a stock of 31.
+export const withoutDays = (text: string, days: string[]): string => days.reduce(withoutDay, text);
+const withoutDay = (text: string, day: string): string => {
+  const [y, m, d] = day.split("-").map(Number), names = (l: string) => ["long", "short"].map((month) => new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(l, { month: month as "long" | "short", timeZone: "UTC" })).join("|");
+  const month = `(?:${names("en-GB")}|${names("id-ID")})`;
+  return text.replace(new RegExp(`\\b(?:${day}|0?${d} ${month}(?: ${y})?|${month} ${d}(?:, ${y})?)\\b`, "gi"), " ");
+};
+const systemFor = (language: Language, words: string, dates: Dates | null) => `${system(readPlaybook())}\n\n${language === "id" ? `${IN_INDONESIAN}\n\n` : ""}${words}${TOLD_RULES}
 
-${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.`;
+${NEED_RULES}\n\nThis question is to be answered in ${NAMED[language]}. Write all of it in ${NAMED[language]}: the answer, the closing question and the >> questions. Item names stay as they are, and their language does not change yours.\n\nToday is ${today()}.${dates ? ` The stock list is of ${dates.data_date}. Sales are entered up to ${dates.sales_through}.` : ""}`;
 
 // DeepSeek does not promise input that fits the schema, so callTool checks it.
 const TOOL_LIST: Anthropic.Tool[] = TOOLS.map((t) => ({
@@ -112,12 +134,21 @@ export function splitNext(raw: string): { text: string; offered: NextQuestion[] 
   return { text: kept.join("\n").trim(), offered };
 }
 
+// The words of a question that carry its meaning, in any order: "Barang apa yang tidak laku?" is "Barang yang tidak laku apa saja?".
+const LITTLE = new Set("a an the is are my our me please now apa apakah yang saja ada adalah itu ini saya tolong sekarang".split(" "));
+const gistOf = (question: string) => {
+  const all = question.toLowerCase().match(/[a-z0-9]+/g) ?? [], telling = all.filter((w) => !LITTLE.has(w));
+  // the order matters when it says which is which: "October but not November", "Panel before Mirror"
+  const ordered = /\b(?:not|but|before|after|than|from|to|tapi|bukan|sebelum|sesudah|dari|ke)\b/i.test(question) || (question.match(/\d+/g) ?? []).length > 1;
+  return telling.length > 1 && !ordered ? [...new Set(telling)].sort().join(" ") : all.join(" ");
+};
+
 /** Which offered questions may be shown. An offer is only a suggestion, but it is still a claim that Plumb can
  *  answer it for this person, so each one is checked here in code, not left to the model:
  *  the tool exists, this role may use it, it is in the language of the answer, any number in it came from a tool, and it was not already asked. */
 export function checkNext(offered: NextQuestion[], session: Session, talk: Conversation, language: Language): { next: NextQuestion[]; dropped: { question: string; why: string }[] } {
   const next: NextQuestion[] = [], dropped: { question: string; why: string }[] = [];
-  const same = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === b.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const same = (a: string, b: string) => gistOf(a) === gistOf(b);
   for (const offer of offered) {
     const tool = TOOLS.find((t) => t.name === offer.tool);
     const why = !tool ? `no tool called ${offer.tool}`
@@ -133,9 +164,17 @@ export function checkNext(offered: NextQuestion[], session: Session, talk: Conve
   return { next, dropped };
 }
 
+const WIDER = /^(?:(?:no|bukan)\b[, ]*)?(?:(?:i mean|i meant|maksud saya|maksudnya)\b[, ]*)?(?:(?:for|untuk) )?(?:the |my )?(?:whole|entire|all of the|seluruh|semua|satu) (?:shop|store|toko)(?: ini| saya)?[.!]*$/i;
+/** "I mean the whole shop" is about the question before it, not a new one. What to tell Plumb then, or null. */
+export const staysOn = (question: string, before: string | undefined, need: string | undefined): string | null =>
+  before && need && !["start_of_day", "plumb", "other"].includes(need) && WIDER.test(question.trim())
+    ? `This is still about the question before it, "${before}". Answer that one for what they mean now, with the same kind of figures.` : null;
+
 export interface Answer {
   question: string;
   text: string;
+  dates?: Dates | null;       // the days Plumb was given with the question
+  asWritten?: string;         // the model's own text, when tidy() had to put something right in it
   stopped: string | null;     // why there is no real answer: declined, cut off, ran out of steps
   calls: ToolCall[];
   slips: string[];            // names the model called that are no tool. Nothing ran, so nothing failed: it is told so and calls the right one
@@ -161,10 +200,14 @@ export interface Checked {
   notSaved?: string;
 }
 
+/** The words of an earlier answer, as it stands in the conversation. */
+const answerText = (m: Anthropic.MessageParam | undefined): string => m?.role !== "assistant" ? "" : typeof m.content === "string" ? m.content
+  : m.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n");
+
 /** Let the model call tools until it has an answer, and keep everything in the conversation. */
 export async function answer(ai: Ai, session: Session, talk: Conversation, question: string, language: Language = "en"): Promise<Answer> {
   const { messages, seen } = talk;
-  const start = messages.length;
+  const start = messages.length, lastAnswer = answerText(messages.at(-1));
   const out: Answer = { question, text: "", stopped: null, calls: [], slips: [], results: [], next: [], dropped: [], word: null, need: readNeed(null, [], null), told: null, again: false, tokens: { input: 0, output: 0, cached: 0 } };
   const stop = (why: string, say: string) => {
     out.stopped = why;
@@ -186,14 +229,18 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
   talk.turn += 1;
   (talk.asked ??= []).push(question);
   seen.push(question);
-  messages.push({ role: "user", content: talk.notice ? `(${talk.notice})\n\n${question}` : question });
+  const dates = out.dates = await datesOf(session.shop);
+  talk.evidence = [`today -> ${today()}`, ...(dates ? [`dates -> ${JSON.stringify(dates)}`] : []), ...talk.evidence.filter((e) => !/^(?:today|dates) -> /.test(e))];     // for the auditor
+  const same = staysOn(question, talk.asked.at(-2), talk.needs?.at(-1)?.need.need);
+  const said = [talk.notice, same].filter(Boolean).map((n) => `(${n})\n\n`).join("");
+  messages.push({ role: "user", content: said + question });
   const notice = talk.notice;
   talk.notice = undefined;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const response = await ai.client.messages.create({
       model: ai.model,
       max_tokens: 16000,
-      system: systemFor(say, own),
+      system: systemFor(say, own, dates),
       tools: TOOL_LIST,
       messages,
       output_config: { effort: EFFORT },
@@ -230,7 +277,8 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
       }
       if (slip >= 0) messages.splice(slip, 2);     // keep only the answer the owner sees, not the slip and the request
       const split = splitNext(text);
-      out.text = split.text;
+      out.text = tidy(split.text);
+      if (out.text !== split.text) out.asWritten = split.text;
       if (!out.text) stop("no answer", "Plumb had no answer that time. Please ask again.");
       else Object.assign(out, checkNext(split.offered, session, talk, say));
       break;
@@ -242,6 +290,10 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
 
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of asked) {
+      if (same && call.name === "todays_suggestions") {      // told to stay on the subject, it still went for the to-do list
+        results.push({ type: "tool_result", tool_use_id: call.id, content: `Not for this question. ${same}`, is_error: true });
+        continue;
+      }
       const result = await callTool(session, call.name, call.input as Record<string, unknown>);
       if (result.unknown) {
         out.slips.push(call.name);
@@ -256,12 +308,13 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
     }
     messages.push({ role: "user", content: results });
   }
-  out.need = readNeed(stated, out.calls, out.stopped, givenBefore(talk.needs ?? []), question);
+  out.need = readNeed(stated, out.calls, out.stopped, givenBefore(talk.needs ?? []), question, talk.needs?.at(-1)?.need);
   const given = () => talk.evidence.map((e) => e.slice(e.indexOf(" -> ") + 1));     // what the tools gave, not what Plumb searched for
   toldLine ??= markIn(stated);
-  if (!out.stopped && (/\p{L}/u.test(toldLine ?? "") || ORDERED.test(question))) {
+  if (!out.stopped && (/\p{L}/u.test(toldLine ?? "") || ORDERED.test(question) || spotRest(question, out.text) || TAKEN.test(out.text))) {
     const items = await itemsOf(session.shop).catch(() => []), said = [...given(), ...messages.flatMap((m) => typeof m.content === "string" ? [m.content] : [])];
-    out.told = readTold(toldLine, question, items, said) ?? spotOrdered(question, out.text, items, said);
+    out.told = readTold(toldLine, question, items, said) ?? spotOrdered(question, out.text, items, said) ?? spotRest(question, out.text) ?? spotTaken(question, out.text, items);
+    if (out.told) out.told = settleItem(out.told, question, [out.text, `${talk.asked.at(-2) ?? ""}\n${lastAnswer}`], items);
   }
   if (out.told) out.need = needWhenTold(out.need);
   if (known && mayTeach && !out.stopped) {
@@ -286,7 +339,7 @@ export async function answer(ai: Ai, session: Session, talk: Conversation, quest
 export async function checkAndSave(ai: Ai, session: Session, talk: Conversation, a: Answer, language: Language = "en", how: AskedHow = "typed"): Promise<Checked> {
   if (process.env.PLUMB_RECORD === "0") return { id: null, flags: [], untraced: [], audit: null };
   const told = how === "typed" ? a.told : null;      // a tapped question is Plumb's own wording
-  const untraced = a.stopped ? [] : untracedNumbers(a.text, talk.seen);
+  const untraced = a.stopped ? [] : untracedNumbers(withoutDays(a.text, [today(), ...Object.values(a.dates ?? {})]), talk.seen);
   const flags = flagsFor(a.text, a.calls, untraced, a.stopped).filter((f) => !(told && f === "answered without a tool"));
   if (told?.kind === "correction") flags.unshift("the owner corrected a figure");
   let audit: Audit | null = null;
