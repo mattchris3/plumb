@@ -210,6 +210,8 @@ To read a retailer's own exports into the standard:
 
     python3 plumb_engine.py shopping_list.yaml recipes/<recipe>.yaml <folder of exports> <output folder>
 
+How the same app runs on a server, with a sign-in and a database for each shop: [docs/on-the-web.md](docs/on-the-web.md). It has not been put online yet.
+
 ## Data
 
 No real retailer data is in this repo, and none will be. Demo data is made up and labelled as such.

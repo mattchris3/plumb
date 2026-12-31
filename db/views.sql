@@ -410,4 +410,7 @@ begin
       plumb.v_sales_windows, plumb.v_top_sellers, plumb.v_category_sales, plumb.v_reorder_history, plumb.v_suppliers, plumb.v_price_list, plumb.v_order_advice, plumb.v_shop_words
       to plumb_reader;
   end if;
+  if exists (select 1 from pg_roles where rolname = 'plumb_web') then      -- the web app's login, see db/make_logins.py
+    grant select on all tables in schema plumb to plumb_web;
+  end if;
 end $$;

@@ -225,9 +225,9 @@ class Reader:
                 first = text.split("\n", 1)[0]
                 sheets.append((list(csv.reader(io.StringIO(text), delimiter=";" if first.count(";") > first.count(",") else ",")), []))
             else:
-                import openpyxl
-                for ws in openpyxl.load_workbook(io.BytesIO(self.files[f]()), data_only=True).worksheets:
-                    sheets.append(([list(r) for r in ws.iter_rows(values_only=True)], list(ws._images)))
+                from plumb_engine import open_excel, sheet_rows
+                for ws in open_excel(io.BytesIO(self.files[f]())).worksheets:
+                    sheets.append(([list(r) for r in sheet_rows(ws)], list(ws._images)))
         except Exception:
             self.problem("fix", "unreadable", "This list could not be opened.", "Save it again as .xlsx or .csv.", f)
             return set()

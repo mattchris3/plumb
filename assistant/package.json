@@ -10,6 +10,7 @@
     "decide": "tsx src/decide.ts",
     "review": "tsx src/review.ts",
     "week": "tsx src/weekcheck.ts",
+    "logcheck": "tsx src/logcopy.ts",
     "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

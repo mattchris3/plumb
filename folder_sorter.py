@@ -19,7 +19,7 @@ import csv, datetime as dt, fnmatch, hashlib, io, json, os, re, shutil, sys, war
 
 import openpyxl, yaml
 
-from plumb_engine import BY_DAY, MONTHS, Run, parse_date, share_days
+from plumb_engine import BY_DAY, MONTHS, Run, open_excel, parse_date, share_days, sheet_rows
 
 warnings.filterwarnings("ignore", module="openpyxl")
 PICTURES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif"}
@@ -69,8 +69,8 @@ def sheets_of(path):
         return [("", list(csv.reader(io.StringIO(text), delimiter=";" if first.count(";") > first.count(",") else ",")))], 0, True
     if raw.startswith(b"\xd0\xcf\x11\xe0"): sheets, pasted, ready = old_excel(raw), 0, False
     else:
-        book = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
-        sheets, pasted = [(ws.title, list(ws.iter_rows(values_only=True))) for ws in book.worksheets], sum(len(ws._images) for ws in book.worksheets)
+        book = open_excel(io.BytesIO(raw))
+        sheets, pasted = [(ws.title, sheet_rows(ws)) for ws in book.worksheets], sum(len(ws._images) for ws in book.worksheets)
         ready = path.lower().endswith(".xlsx") and len(sheets) == 1
     return [(name, rows) for name, rows in sheets if any(v not in (None, "") for r in rows for v in r)], pasted, ready
 

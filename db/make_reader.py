@@ -14,12 +14,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENV = os.path.join(HERE, "..", ".env.local")
 
 
-def main():
-    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
-    if not url:
-        sys.exit("put DATABASE_URL in .env.local")
-    password = secrets.token_urlsafe(24).replace("-", "x").replace("_", "y")   # letters and digits only
-    sql = "\\set ON_ERROR_STOP on\nset client_min_messages = warning;\n" + sql_file("assistant.sql") + f"""
+def new_password():
+    return secrets.token_urlsafe(24).replace("-", "x").replace("_", "y")   # letters and digits only
+
+
+def reader_sql(password):
+    """Make the login, or give it a new password, and set exactly what it may do."""
+    return f"""
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'plumb_reader') then
     create role plumb_reader login;
@@ -39,17 +40,27 @@ grant execute on function plumb.log_need(bigint, text, text, text, text, text, t
 grant execute on function plumb.log_told(bigint, text, text, text) to plumb_reader;
 grant execute on function plumb.judge_answer(bigint, text, text, text, text, text) to plumb_reader;
 """
-    if subprocess.run(["psql", url, "-q"], input=sql, text=True).returncode != 0:
-        sys.exit("the login was not created")
 
-    # Same server and database as DATABASE_URL, with the new user and password.
+
+def address_for(url, login, password):
+    """Same server and database as url, with another user and password."""
     m = re.match(r"(postgres(?:ql)?://)([^:@/]+)(?::[^@]*)?@(.*)$", url)
     if m:
         user = m.group(2)
-        reader = "plumb_reader." + user.split(".", 1)[1] if "." in user else "plumb_reader"   # a pooler wants user.project
-        reader_url = f"{m.group(1)}{reader}:{password}@{m.group(3)}"
-    else:                                                                       # a local url such as postgresql:///name
-        reader_url = url + ("&" if "?" in url else "?") + f"user=plumb_reader&password={password}"
+        name = login + "." + user.split(".", 1)[1] if "." in user else login    # a pooler wants user.project
+        return f"{m.group(1)}{name}:{password}@{m.group(3)}"
+    return url + ("&" if "?" in url else "?") + f"user={login}&password={password}"    # a local url such as postgresql:///name
+
+
+def main():
+    url = os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
+    if not url:
+        sys.exit("put DATABASE_URL in .env.local")
+    password = new_password()
+    sql = "\\set ON_ERROR_STOP on\nset client_min_messages = warning;\n" + sql_file("assistant.sql") + reader_sql(password)
+    if subprocess.run(["psql", url, "-q"], input=sql, text=True).returncode != 0:
+        sys.exit("the login was not created")
+    reader_url = address_for(url, "plumb_reader", password)
 
     lines = []
     if os.path.exists(ENV):

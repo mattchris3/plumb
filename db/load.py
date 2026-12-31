@@ -9,10 +9,13 @@ Loading a shop again changes only the parts that have a file in the folder. Ever
 - Stock list and stock movements: replaced, because each one describes the shop at one moment.
 - Item list: items in it are added or updated. Items it leaves out are only taken off when all five parts
   arrive together, and never while a line still points at them.
+With --data-only it brings in the data and leaves the tables, views and functions as they are. That is how a server
+on the web loads, with a login that may not change them (db/make_logins.py).
+With --check it only reads the files and says whether they can be loaded.
 Needs the psql command. Without a database url it uses DATABASE_URL from the
 environment, then from .env.local in the repo folder.
 """
-import csv, os, subprocess, sys, tempfile
+import csv, datetime, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -36,15 +39,65 @@ TYPES["_row"] = "integer"
 
 
 def header(path):
-    with open(path, encoding="utf-8") as f:
-        return f.readline().strip().split(",")
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return next(csv.reader(f), [])
+
+
+def real_day(text):
+    """A day that exists, written as 2026-12-31, perhaps with a time after it, and not more than a year from now. A stock list of
+    the year 2126 would make every other figure old."""
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d([T ]\d{1,2}:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?", text, re.ASCII):
+        return False
+    try:
+        day = datetime.date.fromisoformat(text[:10])
+    except ValueError:
+        return False
+    return datetime.date(1990, 1, 1) <= day <= datetime.date.today() + datetime.timedelta(days=366)
+
+
+def bad_periods(folder):
+    """What is wrong with the periods in covers.csv, or None. The lines of these days are replaced, so they have to be right."""
+    path = os.path.join(folder, "covers.csv")
+    if not os.path.exists(path):
+        return None
+    if any(header(path).count(c) != 1 for c in ("section", "first", "last")):
+        return "covers.csv needs the columns section, first and last, each once"
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for n, r in enumerate(csv.DictReader(f, restval=""), 2):
+            for day in (r["first"], r["last"]):
+                if not real_day(day):
+                    return f'covers.csv, row {n}: "{day[:40]}" is not a day Plumb can use.'
+            if r["first"] > r["last"]:
+                return f'covers.csv, row {n}: "{r["last"][:40]}" is not a day Plumb can use.'
+    return None
+
+
+def bad_value(path, wanted):
+    """What is wrong with the first number or day no shop can have, or None. A database takes NaN, Infinity and the year 9999
+    as they are, and after that no figure works any more."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for n, row in enumerate(csv.DictReader((line.replace("\0", "") for line in f), restval=""), 2):
+            for c in wanted:
+                value = (row.get(c) or "").strip()
+                if not value or c not in TYPES:
+                    continue
+                if TYPES[c] == "date":
+                    fine = real_day(row.get(c))
+                else:
+                    try:
+                        fine = abs(float(value)) < 1e15          # false for NaN and for infinity
+                    except ValueError:
+                        fine = False
+                if not fine:
+                    return f'{os.path.basename(path)}, row {n}: "{value[:40]}" is not a {"day" if TYPES[c] == "date" else "number"} Plumb can use.'
+    return None
 
 
 def days_covered(folder, table):
     """The stretches of days a sales or purchases file speaks for: [(first, last)]. None of them when it has no lines and names no period."""
     path = os.path.join(folder, "covers.csv")
     if os.path.exists(path):
-        with open(path, newline="", encoding="utf-8") as f:
+        with open(path, newline="", encoding="utf-8-sig") as f:
             named = [(r["first"], r["last"]) for r in csv.DictReader(f) if r["section"] == table]
         if named:
             return named
@@ -110,16 +163,41 @@ def from_env_file(key):
 
 
 def main():
+    data_only = "--data-only" in sys.argv
+    if data_only:
+        sys.argv.remove("--data-only")
+    check_only = "--check" in sys.argv
+    if check_only:
+        sys.argv.remove("--check")
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     shop, folder = sys.argv[1], sys.argv[2]
+    for name, wanted in TABLES.values():
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            missing = [c for c in wanted if c not in header(path)]
+            if missing:
+                sys.exit(f"{name} has no column {missing}")
+            twice = [c for c in wanted if header(path).count(c) > 1]
+            if twice:
+                sys.exit(f"{name} has the column {twice} twice")
+            wrong = bad_value(path, wanted)
+            if wrong:
+                sys.exit(wrong)
+    wrong = bad_periods(folder)
+    if wrong:
+        sys.exit(wrong)
+    if check_only:
+        return
     url = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("DATABASE_URL") or from_env_file("DATABASE_URL")
     if not url:
         sys.exit("give a database url, or put DATABASE_URL in .env.local")
     quoted = shop.replace("'", "''")
 
-    lines = ["\\set ON_ERROR_STOP on", "set client_min_messages = warning;", sql_file("schema.sql"), "begin;",
+    lines = ["\\set ON_ERROR_STOP on", "set client_min_messages = warning;", "" if data_only else sql_file("schema.sql"), "begin;",
              f"insert into plumb.shops (shop) values ('{quoted}') on conflict do nothing;"]
+    # One load of a shop at a time. Two at once would each take out the old lines and then both put the new ones in.
+    lines.append(f"do $$ begin perform pg_advisory_xact_lock(hashtext('plumb load ' || '{quoted}')); end $$;")
     present = [t for t, (name, _) in TABLES.items() if os.path.exists(os.path.join(folder, name))]
     whole = len(present) == len(TABLES)           # everything arrived, so items the list no longer has can go
     lines += before(quoted)                       # what the shop held just before, to compare with afterwards
@@ -133,13 +211,12 @@ def main():
     for table, (name, wanted) in TABLES.items():
         path = os.path.join(folder, name)
         if not os.path.exists(path):
-            print(f"kept {table} as it is: no {name}")
+            print(f"kept {table} as it is: no {name}", flush=True)
             continue
         cols = header(path)
-        missing = [c for c in wanted if c not in cols]
-        if missing:
-            sys.exit(f"{name} has no column {missing}")
-        staged = ", ".join(f'"{c}" text' for c in cols)
+        # Only names this file knows go into the script. The others come from someone's file and could hold anything, even a command for psql.
+        known = {*wanted, "unit_written", "_file"}
+        staged = ", ".join(f'"{c if c in known else f"other_{i}"}" text' for i, c in enumerate(cols))
         select = ", ".join(f"nullif(\"{c}\", '')::{TYPES.get(c, 'text')}" for c in wanted)
         target = ", ".join(RENAME.get(c, c) for c in wanted)
         lines += [f"create temp table stage_{table} ({staged}) on commit drop;",
@@ -162,7 +239,9 @@ def main():
     if whole:
         used = "".join(f" and not exists (select 1 from plumb.{t} x where x.shop = i.shop and x.item = i.item_code)" for t in TABLES if t != "items")
         lines.append(f"delete from plumb.items i where i.shop = '{quoted}' and not exists (select 1 from stage_items s where s.item_code = i.item_code){used};")
-    lines += [after(quoted, present), "commit;", sql_file("assistant.sql"), sql_file("views.sql"),
+    lines += [after(quoted, present), "commit;", "\\echo the new data is in"]
+    if not data_only:
+        lines += [sql_file("assistant.sql"), sql_file("web.sql"), sql_file("views.sql"),
               "do $$ begin perform plumb.forget_old_words(); end $$;"]   # both safe to run again, so a load always brings the database up to the code
     for table in TABLES:
         lines.append(f"select '{table}' as loaded, count(*) from plumb.{table} where shop = '{quoted}';")

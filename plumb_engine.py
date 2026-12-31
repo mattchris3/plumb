@@ -17,9 +17,10 @@ Layouts it can read (Accurate report styles; marketplaces and spreadsheets add r
   grouped_by_item  item name on its own row, then that item's lines, then a subtotal row
   per_document     document fields (Nomor #, Tanggal, ...) then a small table of lines, repeated
 """
-import csv, datetime as dt, fnmatch, hashlib, os, re, sys, warnings
+import csv, datetime as dt, fnmatch, hashlib, os, re, sys, warnings, zipfile
 from collections import Counter, defaultdict
 import openpyxl, yaml
+from openpyxl.utils import column_index_from_string
 
 warnings.filterwarnings('ignore')
 MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'mei': 5, 'may': 5, 'jun': 6, 'jul': 7, 'agu': 8, 'agt': 8,
@@ -83,6 +84,33 @@ def share_days(files):
         if stretches and d == stretches[-1][1] + 1: stretches[-1][1] = d
         else: stretches.append([d, d])
     return out, [(dt.date.fromordinal(a), dt.date.fromordinal(b)) for a, b in stretches]
+
+
+MOST_CELLS = 5_000_000
+
+
+def open_excel(source):
+    """An Excel file, opened, unless it merges so many cells that opening alone would fill the memory. source: a path or a file."""
+    total = 0
+    with zipfile.ZipFile(source) as z:
+        for name in z.namelist():
+            if name.startswith("xl/media/"): continue
+            for a, b, c, d in re.findall(rb"""mergeCell\s[^<>]{0,99}?\bref\s*=\s*["']\$?([A-Z]{1,3})\$?(\d{1,7}):\$?([A-Z]{1,3})\$?(\d{1,7})""", z.read(name), re.I):
+                wide, high = (column_index_from_string(c.decode()) - column_index_from_string(a.decode())), int(d) - int(b)
+                total += (abs(wide) + 1) * (abs(high) + 1)
+    if total > MOST_CELLS: raise ValueError("the file merges too many cells to read")
+    if hasattr(source, "seek"): source.seek(0)
+    return openpyxl.load_workbook(source, data_only=True)
+
+
+def sheet_rows(ws):
+    """The rows of an Excel sheet. One value or some colour in a far corner makes a small file count as billions of empty cells,
+    so a sheet that large is read only as far as it has values, and not at all when those really are that far apart."""
+    if ws.max_row * ws.max_column <= MOST_CELLS: return list(ws.iter_rows(values_only=True))
+    filled = [at for at, cell in ws._cells.items() if cell.value is not None]
+    down, across = max((r for r, _ in filled), default=1), max((c for _, c in filled), default=1)
+    if down * across > MOST_CELLS: raise ValueError(f"the sheet {ws.title[:40]} is too large to read")
+    return list(ws.iter_rows(max_row=down, max_col=across, values_only=True))
 
 
 class Run:
@@ -188,7 +216,7 @@ class Run:
 
     def read(self, path, spec):
         self.decimal, self.order = spec.get('decimal'), spec.get('dates', 'dmy')
-        rows = list(openpyxl.load_workbook(path, data_only=True).active.iter_rows(values_only=True))
+        rows = sheet_rows(open_excel(path).active)
         lab = self.label(path, rows)
         _, cols = self.header_map(rows, spec)
         key = cols[spec['row_is_data']['header']]

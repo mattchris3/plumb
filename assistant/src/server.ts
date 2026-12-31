@@ -6,17 +6,21 @@
 // The pages in web/ are plain files. Everything they show comes through the routes below, and those
 // go through the same doors as the command line: answers through plumb.ts (checked, audited, saved),
 // lists through the role-checked tools in tools.ts, and suggestion decisions through the owner's
-// connection with an audit entry. There is no sign-in yet: who is asking is fixed when the server
-// starts, and the server answers only to this computer.
+// connection with an audit entry. On your own computer who is asking is fixed when the server starts,
+// and the server answers only to this computer. On the web (PLUMB_WEB=1, see web.ts) every request must
+// carry a pass from the sign-in, and who is asking comes from that pass.
 import "./env.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import Anthropic from "@anthropic-ai/sdk";
+import pg from "pg";
 import { aiError, plumbAi } from "./ai.js";
 import { suggestColumns, type Packet } from "./columns.js";
 import { change, current, lastChange, LEAST_DAYS, MOST_DAYS, preview, readDays } from "./delivery.js";
@@ -24,7 +28,7 @@ import { ASKED_HOW } from "./needs.js";
 import { askedLately, enoughDays, firstFor, fixedFor, LOOK_BACK_DAYS, SERVES } from "./order.js";
 import { clash, itemsOf, MAX_WORDS, tidyWord } from "./words.js";
 import { callTool, TOOLS, type Role, type Session } from "./tools.js";
-import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
+import { answer, checkAndSave, judge, newConversation, today, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
 import { weekOf } from "./week.js";
@@ -33,28 +37,51 @@ import { notice, savedRows, since, suggestLine } from "./notice.js";
 import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict, wordChange, wordOf } from "./playbook.js";
 import { shortNames } from "./names.js";
 import { FAMILY_MIN, LISTS, OTHER } from "./lists.js";
+import { Held, IDLE, LOOK, removeLeftovers } from "./held.js";
+import { countQuestion, limited, LimitReached, readLimits } from "./limits.js";
+import { copyLog } from "./logcopy.js";
+import type { Person } from "./signin.js";
+import { fromOwnPage, HEADERS, readWeb, withoutSecrets } from "./web.js";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml" };
 const KEEP = 50;                 // conversations and check results held in memory; the oldest are dropped
 const STATUS: Record<string, string> = { accept: "accepted", ignore: "ignored", reopen: "open" };
 
+const web = readWeb();           // null on your own computer
 const { options } = commandLine(["--shop", "--role", "--as", "--port"]);
-const session: Session = {
+if (web && Object.keys(options).length) throw new Error("On the web, the shop comes from the settings and the person from the sign-in, not from the command line.");
+
+/** Who is asking. On the web it is the person of the request being answered, and outside a request there is nobody. */
+const visitor = new AsyncLocalStorage<Person>();
+const person = (): Person => {
+  const who = visitor.getStore();
+  if (!who) throw new Error("Nobody is signed in here.");
+  return who;
+};
+const session: Session = web ? { shop: web.shop, get role() { return person().role; }, get actor() { return person().name; } } : {
   shop: options["--shop"] ?? process.env.PLUMB_SHOP ?? "toko contoh",
   role: (options["--role"] ?? "owner") as Role,
   actor: options["--as"] ?? process.env.USER ?? "someone",
 };
-if (session.role !== "owner" && session.role !== "staff") throw new Error("--role must be owner or staff");
-const port = Number(options["--port"] ?? 4173);
+if (!web && session.role !== "owner" && session.role !== "staff") throw new Error("--role must be owner or staff");
+const port = web?.port ?? Number(options["--port"] ?? 4173);
 
 let deciding = false, suggesting = false, testing = false;
-const DEVELOPER = existsSync(join(WEB, "..", "..", ".git"));      // the copy a person commits from
+const DEVELOPER = !web && existsSync(join(WEB, "..", "..", ".git"));      // the copy a person commits from
 
-const ai = plumbAi();
-const owner = ownerPool();
+const owner = web ? new pg.Pool({ connectionString: web.database, max: 4 }) : ownerPool();
+// A dropped connection, idle or at work, fails what it was doing and is no reason to stop for everyone.
+for (const pool of [owner, reader]) {
+  const dropped = (error: Error) => console.error(`  [database] ${error.message}`);
+  pool.on("error", dropped); pool.on("connect", (client) => client.on("error", dropped));
+}
+const limits = web?.limits ?? readLimits(process.env, { questions: Infinity, dollars: Infinity });      // on your own computer only when you set one
+const ai = limited(plumbAi(), owner, () => session, limits);
 const conversations = new Map<string, Conversation>();
 const checks = new Map<string, Checked | "pending">();
+/** The name something is remembered under: another person who knows the id still does not get it. */
+const own = (id: string) => `${session.actor}\n${id}`;
 function remember<T>(map: Map<string, T>, key: string, value: T) {
   map.set(key, value);
   if (map.size > KEEP) map.delete(map.keys().next().value as string);
@@ -143,7 +170,7 @@ async function sessionList(q: string) {
 async function keepSession(id: string, keep: boolean) {
   if (keep) {
     // The first answer may still be with the auditor and not recorded yet, so ask the live conversation first.
-    const title = conversations.get(id)?.asked?.[0] ?? (await owner.query(
+    const title = conversations.get(own(id))?.asked?.[0] ?? (await owner.query(
       `select question from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} and forgotten_at is null order by at, id limit 1`, [...who(), id])).rows[0]?.question;
     if (!title) throw new Refused(404, "No such session.");
     await owner.query("insert into plumb.sessions (shop, id, actor, title) values ($1, $2, $3, $4) on conflict do nothing", [session.shop, id, session.actor, title]);
@@ -260,8 +287,8 @@ const PARTS: Record<string, { file: string; sum: string | null; dates: [string, 
 };
 const UPLOAD_LIMIT = 40_000_000, UPLOAD_FILES = 20;
 interface Count { rows: number; sum: number | null; from: string | null; to: string | null }
-interface Pending { dir: string; standard: string | null; inFile: Record<string, Count>; days?: Days[] }
-const pendingImports = new Map<string, Pending>();
+interface Pending { dir: string; standard: string | null; loading?: boolean; inFile: Record<string, Count>; days?: Days[] }
+const pendingImports = new Held<Pending>(KEEP, () => session.actor);
 
 function ownerOnly() {
   if (session.role !== "owner") throw new Refused(403, "Only the owner imports data.");
@@ -353,16 +380,33 @@ async function countAround(part: string, stretches: [string, string][]): Promise
   return n;
 }
 
-/** Run one of the repo's Python programs and collect what it prints. */
-function run(args: string[]): Promise<{ code: number; out: string }> {
-  return new Promise((resolve) => {
-    const child = spawn("python3", args, { cwd: REPO, env: process.env });
+const running = new Set<ChildProcess>(), scratches = new Set<string>(), LONGEST = web ? 10 * 60_000 : 45 * 60_000;      // a large folder of pictures takes a while
+/** Run one of the repo's Python programs and collect what it prints. They read files from outside, so they get no password or key;
+ *  only the loader is given an address of the database. */
+async function run(args: string[], database = ""): Promise<{ code: number; out: string }> {
+  const scratch = await mkdtemp(join(tmpdir(), "plumb-work-"));
+  scratches.add(scratch);       // what a program puts down while it works is deleted with it
+  return new Promise<{ code: number; out: string }>((resolve) => {
+    const env = database && !web ? process.env : { ...withoutSecrets(process.env), ...(database && { DATABASE_URL: database }) };
+    const child = spawn("python3", args, { cwd: REPO, env: { ...env, TMPDIR: scratch }, detached: true });      // a group of its own, so that what it started stops with it
+    running.add(child);
+    const late = setTimeout(() => { console.error(`${args[0]} took too long and was stopped.`); end(child); }, LONGEST);
+    child.on("close", () => { running.delete(child); clearTimeout(late); });
     let out = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });
     child.on("error", (error) => resolve({ code: 1, out: error.message }));
-    child.on("close", (code) => resolve({ code: code ?? 1, out: out.slice(-6000) }));
-  });
+    child.on("close", (code) => resolve(code === null ? { code: 1, out: `${out.slice(-6000)}\nThis took too long and was stopped.` } : { code, out: out.slice(-6000) }));
+  }).finally(async () => { await rm(scratch, { recursive: true, force: true }); scratches.delete(scratch); });
+}
+/** Stop a program and everything it started, such as psql. */
+function end(child: ChildProcess) { try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* gone already */ } }
+
+/** The end of what a program printed, for the person who sent the files. On the web only its last line: the rest names folders of the server. */
+function ending(out: string): string {
+  if (!web) return out.slice(-1500);
+  console.error(out);
+  return out.trim().split("\n").at(-1)!.replace(/(\/[\w.-]+){2,}/g, "...").slice(0, 300);
 }
 
 function recipeFor(shop: string): string | null {
@@ -381,13 +425,13 @@ function recipeFor(shop: string): string | null {
 const FOLDER_FILES = /\.(csv|xlsx|xls|jpe?g|png|webp|gif|bmp|tiff?|heic|heif|zip|pdf)$/i;
 const FOLDER_LIMIT = 150_000_000, FOLDER_COUNT = 1000;
 interface Sorted { files: { file: string; pile: string }[]; parts: Record<string, { files: string[]; rows: number; days: [string, string][] }>; found: string[]; missing: string[]; recipe: boolean; learn?: { parts: string[]; files: string[] } }
-const pendingFolders = new Map<string, { dir: string; names: Set<string>; sorted: Sorted | null; drafts?: number; learned?: { dir: string; proven: boolean } }>();
+const pendingFolders = new Held<{ dir: string; names: Set<string>; sorted: Sorted | null; drafts?: number; learned?: { dir: string; proven: boolean } }>(KEEP, () => session.actor);
 
 async function sortFolder(dir: string, leave: string[]): Promise<Sorted> {
   const out = join(dir, "out"), list = join(dir, "leave.json");
   await writeFile(list, JSON.stringify(leave));
   const sorter = await run(["folder_sorter.py", join(dir, "in"), out, recipeFor(session.shop) ?? "", list]);
-  if (sorter.code !== 0) throw new Refused(400, `The files could not be sorted.\n${sorter.out.slice(-1500)}`);
+  if (sorter.code !== 0) throw new Refused(400, `The files could not be sorted.\n${ending(sorter.out)}`);
   return JSON.parse(await readFile(join(out, "sorted.json"), "utf8")) as Sorted;
 }
 
@@ -416,7 +460,7 @@ async function draftLayouts(pending: { dir: string; drafts?: number; learned?: {
   const out = join(pending.dir, `learned-${pending.drafts}`), said = join(pending.dir, `answers-${pending.drafts}.json`);
   await writeFile(said, JSON.stringify(answers ?? {}));
   const learner = await run(["layout_learner.py", join(pending.dir, "in"), out, session.shop, said, (await learnable()).base, await itemsFile(pending.dir)]);
-  if (learner.code !== 0) throw new Refused(400, `The reports could not be read.\n${learner.out.slice(-1500)}`);
+  if (learner.code !== 0) throw new Refused(400, `The reports could not be read.\n${ending(learner.out)}`);
   pending.learned = { dir: out, proven: false };
   return JSON.parse(await readFile(join(out, "draft.json"), "utf8")) as Draft;
 }
@@ -433,9 +477,19 @@ async function sortAndLook(pending: { dir: string; sorted: Sorted | null }): Pro
   return pending.sorted = sorted;
 }
 
+/** A name the disk can hold: 200 bytes at most, with its ending kept. */
+function shortName(name: string): string {
+  const end = extname(name).slice(0, 10);
+  let stem = name.slice(0, name.length - extname(name).length);
+  if (Buffer.byteLength(name) <= 200) return name;
+  const mark = `~${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;      // two long names that differ only at the end stay two files
+  while (Buffer.byteLength(stem + mark + end) > 200) stem = [...stem].slice(0, -1).join("");
+  return stem + mark + end;
+}
+
 /** A path inside the owner's folder, made safe to write: no way up and no hidden names. */
 function insidePath(path: string): string {
-  return path.split(/[\\/]+/).map((p) => p.normalize("NFC").replace(/[^\p{L}\p{N}_ .()&+,-]/gu, "_").slice(0, 150)).filter((p) => p && !/^\.+$/.test(p)).join("/");
+  return path.split(/[\\/]+/).map((p) => p.normalize("NFC").replace(/[^\p{L}\p{N}_ .()&+,-]/gu, "_")).map(shortName).filter((p) => p && !/^\.+$/.test(p)).join("/");
 }
 
 /** Read one uploaded file, as its raw bytes, up to a limit. */
@@ -457,7 +511,7 @@ async function bytesOf(req: IncomingMessage, name: string, limit: number): Promi
 // file per item code. That folder is git-ignored, so a shop's pictures never reach the public repo.
 const PICTURE_FILES = /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|zip|pdf|csv|xlsx)$/i;
 const PICTURE_LIMIT = 150_000_000, PICTURE_COUNT = 500;
-const pendingPictures = new Map<string, { dir: string; checked: boolean }>();
+const pendingPictures = new Held<{ dir: string; checked: boolean }>(KEEP, () => session.actor);
 const pictureHome = () => join(REPO, "data", session.shop.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "shop");
 
 async function savedPictures(): Promise<Set<string>> {
@@ -492,7 +546,8 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
     text += chunk;
     if (text.length > 20_000) throw new Refused(413, "That is too long.");
   }
-  try { return JSON.parse(text || "{}"); } catch { throw new Refused(400, "That is not JSON."); }
+  // The sign \0 is one the database cannot keep.
+  try { return JSON.parse(text || "{}", (_key, v) => typeof v === "string" ? v.replaceAll("\0", "") : v); } catch { throw new Refused(400, "That is not JSON."); }
 }
 
 const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown>> = {
@@ -501,7 +556,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const overview = await callTool(session, "shop_overview", {});
     // For the lists: every category in one fixed order, so each keeps its colour on every page, and the items that have a picture.
     const { rows } = await owner.query("select distinct lower(btrim(category)) as name from plumb.v_items where shop = $1 and item_kind = 'stock' and category is not null order by 1", [session.shop]).catch(() => ({ rows: [] }));      // colours are a nicety: without them the app still opens
-    return { ...session, overview: overview.isError ? null : JSON.parse(overview.text)[0] ?? null, categories: rows.map((r) => r.name), pictures: [...await savedPictures()] };
+    return { ...session, ...(web && { web: true, support: person().support }), overview: overview.isError ? null : JSON.parse(overview.text)[0] ?? null, categories: rows.map((r) => r.name), pictures: [...await savedPictures()] };
   },
 
   // The suggestions: what is worth looking at today. No AI: they come from the same tool the assistant calls
@@ -559,25 +614,26 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const asked = typeof input.conversation === "string" ? input.conversation.slice(0, 60) : "";
     // A conversation this server still holds goes on as it is. One from Sessions is picked up again from
     // what was saved. Anything else starts a new one.
-    const talk = conversations.get(asked) ?? (asked ? await resume(asked) : null) ?? newConversation();
-    const id = talk.turn > 0 || conversations.has(asked) ? asked : randomUUID();
-    remember(conversations, id, talk);
+    await countQuestion(owner, session.shop, session.actor, limits);
+    const talk = conversations.get(own(asked)) ?? (asked ? await resume(asked) : null) ?? newConversation();
+    const id = talk.turn > 0 || conversations.has(own(asked)) ? asked : randomUUID();
+    remember(conversations, own(id), talk);
     // The delivery time may have changed since the last answer here, also through another window or before a restart.
     const changed = await lastChange(owner, session.shop).catch(() => undefined);
     if (changed && talk.turn > 0 && changed.id !== talk.settingSeen) talk.notice = `The owner has set the delivery time to ${changed.to} days. Order quantities, statuses and days given earlier in this conversation are out of date: call the tools again before giving any.`;
     talk.settingSeen = changed?.id;
     const language = input.language === "id" ? "id" : "en";
     const a = await answer(ai, session, talk, question, language);
-    const token = randomUUID();
-    remember(checks, token, "pending");
+    const token = randomUUID(), held = own(token);
+    remember(checks, held, "pending");
     checkAndSave(ai, session, talk, a, language, ASKED_HOW.find((h) => h === input.how) ?? "typed")
       .then(async (checked) => {
         // File the saved answer under its conversation, so a kept session can show the questions together.
         if (checked.id) await owner.query("update plumb.answers set conversation = $1 where id = $2 and shop = $3", [id, checked.id, session.shop])
           .catch((error) => console.error(`Answer ${checked.id} was not filed under its session: ${(error as Error).message}`));
-        checks.set(token, checked);
+        checks.set(held, checked);
       })
-      .catch((error) => checks.set(token, { id: null, flags: [], untraced: [], audit: null, notSaved: (error as Error).message }));
+      .catch((error) => checks.set(held, { id: null, flags: [], untraced: [], audit: null, notSaved: (error as Error).message }));
     return { conversation: id, text: a.text, stopped: a.stopped, next: a.next.map((n) => n.question), word: a.word, view: shownList(a.calls), tools: a.calls.map((c) => ({ tool: c.tool, outcome: c.outcome })), check: token };
   },
 
@@ -772,7 +828,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       if (before.some((c) => !c.decided || c.decided === "yes")) throw new Refused(409, "There is already a line for this.");
       let made: Awaited<ReturnType<typeof suggestLine>>;
       try { made = await suggestLine(ai, miss, readPlaybook(), session.shop, await shopNames(), before.map((c) => c.line!).filter(Boolean)); }
-      catch (error) { throw new Refused(502, aiError(ai, error)); }
+      catch (error) { if (error instanceof LimitReached) throw error; throw new Refused(502, spoken(error)); }
       if (typeof made === "string") throw new Refused(422, made);
       keep(made);
       await owner.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, true, 1)", [session.shop, session.actor, session.role, "playbook_suggest", JSON.stringify({ change: made.id, part: made.part })]);
@@ -830,7 +886,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   },
 
   "GET /api/checked": async (_req, url) => {
-    const found = checks.get(url.searchParams.get("token") ?? "");
+    const found = checks.get(own(url.searchParams.get("token") ?? ""));
     if (!found) throw new Refused(404, "No such answer.");
     if (found === "pending") return { ready: false };
     return { ready: true, id: found.id, flags: found.flags, verdict: found.audit?.verdict ?? null, problems: found.audit?.problems ?? [], saved: found.saved ?? null, told: found.told ?? null };
@@ -841,6 +897,8 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const verdict = input.verdict;
     if (verdict !== "right" && verdict !== "wrong") throw new Refused(400, "Say right or wrong.");
     const note = String(input.note ?? "").trim().slice(0, 500) || null;
+    // Staff judge their own answers; the owner may judge any. An answer's number is easy to guess.
+    if (session.role !== "owner" && !(await owner.query("select 1 from plumb.answers where shop = $1 and id = $2 and actor = $3", [session.shop, Number(input.id) || 0, session.actor])).rowCount) throw new Refused(404, "No such answer.");
     if (!(await judge(session, Number(input.id), verdict, note))) throw new Refused(404, "No such answer.");
     return { ok: true };
   },
@@ -870,14 +928,14 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   "POST /api/import/file": async (req, url) => {
     ownerOnly();
     if (!(req.headers["content-type"] ?? "").startsWith("application/octet-stream")) throw new Refused(415, "Send the file as it is.");
-    const name = basename(url.searchParams.get("name") ?? "").replace(/[^\w .()&+,-]/g, "_");
+    const name = shortName(basename(url.searchParams.get("name") ?? "").replace(/[^\w .()&+,-]/g, "_"));
     if (!/\.(csv|xlsx|xls)$/i.test(name)) throw new Refused(400, "Plumb reads .csv, .xlsx and .xls files.");
     let id = url.searchParams.get("id") ?? "";
-    if (!pendingImports.has(id)) {
+    if (!pendingImports.get(id)) {
       id = randomUUID();
       const dir = await mkdtemp(join(tmpdir(), "plumb-import-"));
       await mkdir(join(dir, "in"));
-      remember(pendingImports, id, { dir, standard: null, inFile: {} });
+      await pendingImports.put(id, { dir, standard: null, inFile: {} });
     }
     const pending = pendingImports.get(id)!;
     if ((await readdir(join(pending.dir, "in"))).length >= UPLOAD_FILES) throw new Refused(400, `One import can hold ${UPLOAD_FILES} files.`);
@@ -888,6 +946,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       if (size > UPLOAD_LIMIT) throw new Refused(413, "That file is larger than 40 MB.");
       chunks.push(chunk as Buffer);
     }
+    if (pendingImports.get(id) !== pending) throw new Refused(404, "Choose the files again.");      // used or gone while this one was still coming in
     await writeFile(join(pending.dir, "in", name), Buffer.concat(chunks));
     pending.standard = null;                       // a new file means the check must be run again
     return { id, name, bytes: size };
@@ -914,8 +973,10 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       const engine = await run(["plumb_engine.py", "shopping_list.yaml", recipe, source, standard, list]);
       report = engine.out;
       if (engine.code === 3) return { needs: "items" };   // the other reports only name the items
-      if (engine.code !== 0 || !(await readdir(standard)).some((f) => known.has(f))) throw new Refused(400, `The files could not be read with this shop's recipe.\n${engine.out.slice(-1500)}`);
+      if (engine.code !== 0 || !(await readdir(standard)).some((f) => known.has(f))) throw new Refused(400, `The files could not be read with this shop's recipe.\n${ending(engine.out)}`);
     }
+    const loadable = await run(["db/load.py", "--check", session.shop, standard]);
+    if (loadable.code !== 0) throw new Refused(400, ending(loadable.out));
     pending.inFile = {};
     const parts = [];
     for (const [part, { file }] of Object.entries(PARTS)) {
@@ -938,45 +999,50 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const id = String((await body(req)).id ?? "");
     const pending = pendingImports.get(id);
     if (!pending?.standard) throw new Refused(400, "Check the files first.");
-    const load = await run(["db/load.py", session.shop, pending.standard]);
-    if (load.code !== 0) throw new Refused(400, `Nothing was changed. The load stopped:\n${load.out.slice(-1500)}`);
-    const parts = [];
-    for (const [part, inFile] of Object.entries(pending.inFile)) {
-      const inPlumb = await countInPlumb(part), day = pending.days?.find((d) => d.part === part);
-      let same: boolean, merged = false, kept = 0;
-      if (day) {
-        // The days in the file must hold exactly the file's lines, and every other day what it held before.
-        const { rows: [now] } = await owner.query(`select count(*)::int as n, coalesce(sum(quantity), 0) as total from plumb.${part} where shop = $1 and ${ON_DAYS}`, [session.shop, ...daysOf(day.stretches)]);
-        kept = (await countAround(part, day.stretches)).outside;
-        same = now.n === inFile.rows && Math.abs(Number(now.total) - (inFile.sum ?? 0)) < 1e-6 && kept === day.outside;
-      } else if (part === "items") {
-        merged = inPlumb.rows !== inFile.rows;       // items the file leaves out stay while a line still points at them
-        same = inPlumb.rows >= inFile.rows;
-      } else same = inPlumb.rows === inFile.rows && (inFile.sum === null || Math.abs((inPlumb.sum ?? 0) - inFile.sum) < 1e-6);
-      parts.push({ part, inFile, inPlumb, same, merged, kept });
-    }
-    await owner.query("select plumb.log_call($1, $2, 'owner', 'import_data', $3::jsonb, true, $4)",
-      [session.shop, session.actor, JSON.stringify(Object.fromEntries(parts.map((p) => [p.part, p.inFile.rows]))), parts.reduce((n, p) => n + p.inPlumb.rows, 0)]);
-    pendingImports.delete(id);
-    await rm(pending.dir, { recursive: true, force: true });
-    return { parts, same: parts.every((p) => p.same) };
+    if (pending.loading) throw new Refused(409, "This import is already running.");
+    pending.loading = true;
+    try {
+      const load = await run(["db/load.py", ...(web ? ["--data-only"] : []), session.shop, pending.standard], web?.loader ?? process.env.DATABASE_URL);
+      if (load.code !== 0) throw new Refused(400, load.out.includes("the new data is in") ? "The new data is in, but Plumb could not finish checking it. Import the same files again to be sure." : `Nothing was changed. The load stopped:\n${ending(load.out)}`);
+      const parts = [];
+      for (const [part, inFile] of Object.entries(pending.inFile)) {
+        const inPlumb = await countInPlumb(part), day = pending.days?.find((d) => d.part === part);
+        let same: boolean, merged = false, kept = 0;
+        if (day) {
+          // The days in the file must hold exactly the file's lines, and every other day what it held before.
+          const { rows: [now] } = await owner.query(`select count(*)::int as n, coalesce(sum(quantity), 0) as total from plumb.${part} where shop = $1 and ${ON_DAYS}`, [session.shop, ...daysOf(day.stretches)]);
+          kept = (await countAround(part, day.stretches)).outside;
+          same = now.n === inFile.rows && Math.abs(Number(now.total) - (inFile.sum ?? 0)) < 1e-6 && kept === day.outside;
+        } else if (part === "items") {
+          merged = inPlumb.rows !== inFile.rows;       // items the file leaves out stay while a line still points at them
+          same = inPlumb.rows >= inFile.rows;
+        } else same = inPlumb.rows === inFile.rows && (inFile.sum === null || Math.abs((inPlumb.sum ?? 0) - inFile.sum) < 1e-6);
+        parts.push({ part, inFile, inPlumb, same, merged, kept });
+      }
+      await owner.query("select plumb.log_call($1, $2, 'owner', 'import_data', $3::jsonb, true, $4)",
+        [session.shop, session.actor, JSON.stringify(Object.fromEntries(parts.map((p) => [p.part, p.inFile.rows]))), parts.reduce((n, p) => n + p.inPlumb.rows, 0)]);
+      await pendingImports.done(id);
+      return { parts, same: parts.every((p) => p.same) };
+    } finally { pending.loading = false; }
   },
 
   // One file of a folder. ?name= is its path inside the folder, ?id= groups the files of one folder.
   "POST /api/folder/file": async (req, url) => {
     ownerOnly();
     const name = insidePath(url.searchParams.get("name") ?? "");
+    if (Buffer.byteLength(name) > 900) throw new Refused(400, "That file is in too many folders inside each other.");
     if (!FOLDER_FILES.test(name) || basename(name).startsWith(".")) throw new Refused(400, `Plumb cannot read ${name || "that file"}.`);
     let id = url.searchParams.get("id") ?? "";
-    if (!pendingFolders.has(id)) {
+    if (!pendingFolders.get(id)) {
       id = randomUUID();
       const dir = await mkdtemp(join(tmpdir(), "plumb-folder-"));
       await mkdir(join(dir, "in"));
-      remember(pendingFolders, id, { dir, names: new Set<string>(), sorted: null });
+      await pendingFolders.put(id, { dir, names: new Set<string>(), sorted: null });
     }
     const pending = pendingFolders.get(id)!;
     if (pending.names.size >= FOLDER_COUNT) throw new Refused(400, `One folder can hold ${FOLDER_COUNT} files. Send the rest afterwards.`);
     const bytes = await bytesOf(req, name, FOLDER_LIMIT);
+    if (pendingFolders.get(id) !== pending) throw new Refused(404, "Choose the folder again.");      // used or gone while this file was still coming in
     const path = join(pending.dir, "in", name);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, bytes);
@@ -1010,7 +1076,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     if (!packet) throw new Refused(400, "There is nothing to ask about this report.");
     await owner.query("select plumb.log_call($1, $2, 'owner', 'columns_to_ai', $3::jsonb, true, $4)", [session.shop, session.actor, JSON.stringify({ columns: packet.unknown }), packet.unknown.length]);
     try { return { hints: (await suggestColumns(ai, packet, input.language === "id" ? "id" : "en")).hints, provider: ai.provider }; }
-    catch (error) { throw new Refused(502, aiError(ai, error)); }
+    catch (error) { if (error instanceof LimitReached) throw error; throw new Refused(502, spoken(error)); }
   },
 
   // The figures those columns give, read by the same programs as an import. Nothing is saved.
@@ -1019,7 +1085,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const pending = pendingFolders.get(String((await body(req)).id ?? "")), learned = pending?.learned, number = pending?.drafts;
     if (!learned) throw new Refused(404, "Choose the folder again.");
     const proof = await run(["layout_learner.py", "--prove", join(pending!.dir, "in"), learned.dir, await itemsFile(pending!.dir)]);
-    if (proof.code !== 0) throw new Refused(400, `The reports could not be read.\n${proof.out.slice(-1500)}`);
+    if (proof.code !== 0) throw new Refused(400, `The reports could not be read.\n${ending(proof.out)}`);
     learned.proven = true;
     return { ...JSON.parse(await readFile(join(learned.dir, "proof.json"), "utf8")), run: number };
   },
@@ -1036,7 +1102,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const name = session.shop.toLowerCase().replace(/\s+/g, "_");
     if (!/^[\p{L}\p{N}_-]+$/u.test(name)) throw new Refused(400, "The shop's name has signs in it that a file name cannot have.");
     const saved = await run(["layout_learner.py", "--save", learned.dir, base || join(REPO, "recipes", "private", `${name}.yaml`), session.actor]);
-    if (saved.code !== 0) throw new Refused(400, saved.out.slice(-1500));
+    if (saved.code !== 0) throw new Refused(400, ending(saved.out));
     // A column name a person had to explain is a word Plumb can learn for every shop, once it is tried and approved on
     // the Accuracy page. It never holds up saving the layout.
     if (DEVELOPER) try {
@@ -1073,10 +1139,9 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       return dir;
     };
     const has = (pile: string) => (!input.only || input.only === pile) && pending.sorted!.files.some((f) => f.pile === pile), made = { data: "", pictures: "" };
-    if (has("data")) remember(pendingImports, made.data = randomUUID(), { dir: await hand("data", "plumb-import-"), standard: null, inFile: {} });
-    if (has("pictures")) remember(pendingPictures, made.pictures = randomUUID(), { dir: await hand("pictures", "plumb-pictures-"), checked: false });
-    pendingFolders.delete(id);
-    await rm(pending.dir, { recursive: true, force: true });
+    if (has("data")) await pendingImports.put(made.data = randomUUID(), { dir: await hand("data", "plumb-import-"), standard: null, inFile: {} });
+    if (has("pictures")) await pendingPictures.put(made.pictures = randomUUID(), { dir: await hand("pictures", "plumb-pictures-"), checked: false });
+    await pendingFolders.done(id);
     return made;
   },
 
@@ -1098,14 +1163,14 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   "POST /api/pictures/file": async (req, url) => {
     ownerOnly();
     if (!(req.headers["content-type"] ?? "").startsWith("application/octet-stream")) throw new Refused(415, "Send the file as it is.");
-    const name = basename(url.searchParams.get("name") ?? "").replace(/[^\p{L}\p{N}_ .()&+,-]/gu, "_");
+    const name = shortName(basename(url.searchParams.get("name") ?? "").replace(/[^\p{L}\p{N}_ .()&+,-]/gu, "_"));
     if (!PICTURE_FILES.test(name) || name.startsWith(".")) throw new Refused(400, `Plumb cannot read ${name || "that file"}. Send pictures, a .zip, a .pdf catalogue, or a .csv or .xlsx list.`);
     let id = url.searchParams.get("id") ?? "";
-    if (!pendingPictures.has(id)) {
+    if (!pendingPictures.get(id)) {
       id = randomUUID();
       const dir = await mkdtemp(join(tmpdir(), "plumb-pictures-"));
       await mkdir(join(dir, "in"));
-      remember(pendingPictures, id, { dir, checked: false });
+      await pendingPictures.put(id, { dir, checked: false });
     }
     const pending = pendingPictures.get(id)!;
     const there = (await readdir(join(pending.dir, "in"))).length;
@@ -1117,6 +1182,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       if (size > PICTURE_LIMIT) throw new Refused(413, `${name} is larger than 150 MB.`);
       chunks.push(chunk as Buffer);
     }
+    if (pendingPictures.get(id) !== pending) throw new Refused(404, "Choose the files again.");
     await writeFile(join(pending.dir, "in", name), Buffer.concat(chunks));
     pending.checked = false;
     return { id, name, bytes: size };
@@ -1134,7 +1200,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     await rm(out, { recursive: true, force: true });
     await mkdir(out);
     const engine = await run(["picture_engine.py", items, join(pending.dir, "in"), out, pictureHome()]);
-    if (engine.code !== 0) throw new Refused(400, `The pictures could not be read.\n${engine.out.slice(-1500)}`);
+    if (engine.code !== 0) throw new Refused(400, `The pictures could not be read.\n${ending(engine.out)}`);
     pending.checked = true;
     return JSON.parse(await readFile(join(out, "result.json"), "utf8"));
   },
@@ -1157,11 +1223,10 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     if (!pending?.checked) throw new Refused(400, "Check the pictures first.");
     const accept = Object.fromEntries(Object.entries((input.accept ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
     const saved = await run(["picture_engine.py", "--save", join(pending.dir, "out"), pictureHome(), JSON.stringify({ accept, replace: input.replace === true })]);
-    if (saved.code !== 0) throw new Refused(400, `The pictures could not be saved.\n${saved.out.slice(-1500)}`);
+    if (saved.code !== 0) throw new Refused(400, `The pictures could not be saved.\n${ending(saved.out)}`);
     const done = JSON.parse(saved.out) as { added: number; replaced: number; kept: number };
     await owner.query("select plumb.log_call($1, $2, 'owner', 'import_pictures', $3::jsonb, true, $4)", [session.shop, session.actor, JSON.stringify(done), done.added + done.replaced]);
-    pendingPictures.delete(id);
-    await rm(pending.dir, { recursive: true, force: true });
+    await pendingPictures.done(id);
     return done;
   },
 
@@ -1239,39 +1304,93 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   },
 };
 
+/** When Plumb's own people looked at this shop, for the owner to see. */
+routes["GET /api/visits"] = async () => {
+  if (session.role !== "owner") throw new Refused(403, "Only the owner can see this.");
+  const { rows } = await owner.query("select actor, at from plumb.audit_log where shop = $1 and tool = 'support_visit' order by id desc limit 50", [session.shop]);
+  return { visits: rows };
+};
+
+// A visit by support starts with their first request and ends after half an hour without one, or with the day. It is in the log before they see
+// anything. An open page asks by itself whether new data came in: that is nobody looking, so it does not make a visit longer.
+const VISIT = 30 * 60_000, visits = new Map<string, { at: number; day: string; written: Promise<unknown> }>();
+async function noteVisit(who: Person, byItself: boolean) {
+  const now = Date.now(), day = today(), last = visits.get(who.name);
+  if (last && last.day === day && (byItself || now - last.at < VISIT)) { if (!byItself) last.at = now; return void await last.written; }
+  const visit = { at: now, day, written: owner.query("select plumb.log_call($1, $2, 'support', 'support_visit', '{}'::jsonb, true, null)", [session.shop, who.name]) as Promise<unknown> };
+  visits.set(who.name, visit);
+  await visit.written.catch((error) => { visits.delete(who.name); throw error; });
+}
+
+/** What a person is told when something went wrong. On the web, nothing about how Plumb is built. */
+function spoken(error: unknown): string {
+  if (error instanceof Refused || error instanceof LimitReached) return error.message;
+  if (!web || error instanceof Anthropic.RateLimitError) return aiError(ai, error);
+  return error instanceof Anthropic.APIError ? "The AI behind Plumb is not answering right now. Try again in a few minutes." : "Something went wrong in Plumb. Try again in a moment.";
+}
+
 const OLD_DATABASE = new Set(["42703", "42P01", "42883"]);   // Postgres: no such column, table or function
 
+type Send = (status: number, type: string, content: string | Buffer) => void;
+
+async function reply(req: IncomingMessage, send: Send) {
+  const url = new URL((req.url ?? "/").replaceAll("%00", ""), "http://localhost");
+  const route = routes[`${req.method} ${url.pathname}`];
+  if (req.method === "GET" && url.pathname === "/api/pictures/image") return send(200, "image/jpeg", await pictureFile(url));
+  if (route) return send(200, "application/json", JSON.stringify(await route(req, url)));
+  if (url.pathname.startsWith("/api/")) throw new Refused(404, "No such route.");
+  if (req.method !== "GET") throw new Refused(405, "Not allowed.");
+
+  const path = normalize(url.pathname === "/" ? "/index.html" : url.pathname);
+  const type = TYPES[extname(path)];
+  if (!type || path.includes("..")) throw new Refused(404, "Not found.");
+  send(200, type, await readFile(join(WEB, path)).catch(() => { throw new Refused(404, "Not found."); }));
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
-  const send = (status: number, type: string, content: string | Buffer) => {
-    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  const send: Send = (status, type, content) => {
+    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...(web && HEADERS) });
     res.end(content);
   };
   try {
-    // Answer only when addressed as this computer, so another site cannot reach the server under a borrowed name.
-    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
-    if (host !== "localhost" && host !== "127.0.0.1") throw new Refused(403, "This server answers only to this computer.");
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const route = routes[`${req.method} ${url.pathname}`];
-    if (req.method === "GET" && url.pathname === "/api/pictures/image") return send(200, "image/jpeg", await pictureFile(url));
-    if (route) return send(200, "application/json", JSON.stringify(await route(req, url)));
-    if (url.pathname.startsWith("/api/")) throw new Refused(404, "No such route.");
-    if (req.method !== "GET") throw new Refused(405, "Not allowed.");
-
-    const path = normalize(url.pathname === "/" ? "/index.html" : url.pathname);
-    const type = TYPES[extname(path)];
-    if (!type || path.includes("..")) throw new Refused(404, "Not found.");
-    send(200, type, await readFile(join(WEB, path)).catch(() => { throw new Refused(404, "Not found."); }));
+    if (!web) {
+      // Answer only when addressed as this computer, so another site cannot reach the server under a borrowed name.
+      const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+      if (host !== "localhost" && host !== "127.0.0.1") throw new Refused(403, "This server answers only to this computer.");
+      return await reply(req, send);
+    }
+    // On the web nothing at all is given out before it is clear who asks, not even the empty page.
+    const email = await web.emailOf(req.headers["cf-access-jwt-assertion"]);
+    if (!email) throw new Refused(401, "Sign in first.");
+    const who = web.people.get(email);
+    if (!who) throw new Refused(403, "This email has no access here.");
+    if (req.headers.host !== web.host || !fromOwnPage(req, web.host, new URL(req.url ?? "/", "http://localhost").pathname.startsWith("/api/"))) throw new Refused(403, "This did not come from Plumb's own page.");
+    await visitor.run(who, async () => {
+      if (who.support) await noteVisit(who, (req.url ?? "") === "/api/load");
+      await reply(req, send);
+    });
   } catch (error) {
-    const status = error instanceof Refused ? error.status : 500;
+    const status = error instanceof Refused ? error.status : error instanceof LimitReached ? 429 : 500;
     if (status === 500) console.error(error);
-    send(status, "application/json", JSON.stringify({ error: error instanceof Refused ? error.message : OLD_DATABASE.has((error as { code?: string }).code ?? "")
-      ? `The database is older than the app. Load the shop again (python3 db/load.py "${session.shop}" and its folder), then reload this page.` : aiError(ai, error) }));
+    send(status, "application/json", JSON.stringify({ error: !web && OLD_DATABASE.has((error as { code?: string }).code ?? "")
+      ? `The database is older than the app. Load the shop again (python3 db/load.py "${session.shop}" and its folder), then reload this page.` : spoken(error) }));
   }
 }
 
-// Files of an import that was never finished are removed when the server stops.
-process.on("SIGINT", () => {
-  Promise.all([...pendingImports.values(), ...pendingPictures.values()].map((p) => rm(p.dir, { recursive: true, force: true }))).finally(() => process.exit(0));
+// Files that were sent and never used go within the hour, when the server stops, and when it starts again after it could not tidy up.
+const holders = [pendingImports, pendingFolders, pendingPictures];
+setInterval(() => void Promise.all(holders.map((h) => h.sweep())).then(() => web && removeLeftovers(tmpdir(), IDLE, [...scratches, ...holders.flatMap((h) => h.dirs())])), LOOK).unref();
+void removeLeftovers(tmpdir(), web ? 0 : 60 * 60_000);      // on your own computer another Plumb may be running
+let stopping = false;
+const underWay = new Set<Promise<void>>();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, async () => {
+  if (stopping) return;
+  stopping = true;                    // nothing new comes in, and what is under way ends before the files go, or it could put one back
+  app.closeAllConnections();
+  for (const child of running) end(child);
+  await Promise.race([Promise.all(underWay), new Promise((r) => setTimeout(r, 2000))]);
+  await Promise.all([...holders.map((h) => h.clear()), ...[...scratches].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {}))]);
+  process.exit(0);
 });
 
 // The words of old questions go after 12 months, whichever shop they are from. A database from before this has no such function yet.
@@ -1280,6 +1399,31 @@ const forget = () => owner.query("select plumb.forget_old_words() as n").then(({
 void forget();
 setInterval(forget, 24 * 60 * 60 * 1000).unref();
 
-createServer((req, res) => void handle(req, res)).listen(port, "127.0.0.1", () => {
+if (web) {
+  // The last look before the door opens: these logins may not do more than they should, and this database is this shop's alone.
+  const loader = new pg.Pool({ connectionString: web.loader, max: 1 });
+  for (const [pool, name] of [[owner, "plumb_web"], [loader, "plumb_loader"], [reader, "plumb_reader"]] as const) {
+    const { rows: [may] } = await pool.query(`select current_user as name, has_schema_privilege('plumb', 'create') or has_table_privilege('plumb.audit_log', 'insert') or has_table_privilege('plumb.audit_log', 'update')
+      or has_table_privilege('plumb.audit_log', 'delete') or (select rolsuper or rolbypassrls or rolcreaterole from pg_roles where rolname = current_user) as much`);
+    if (may.much) throw new Error(`The login ${may.name} can do more than a web server should. Run: python3 db/make_logins.py`);
+    if (may.name !== name) throw new Error(`The address of ${name} belongs to the login ${may.name}. The three addresses in the settings are mixed up.`);
+  }
+  await loader.end();
+  const { rows: others } = await reader.query("select 1 from plumb.v_shop_settings where shop <> $1 limit 1", [web.shop]);
+  if (others.length) throw new Error("This database holds another shop. Each shop on the web has a database of its own.");
+
+  // Every hour the new lines of the log are copied out, so little can be changed unseen.
+  const copy = web.copies, send = () => copyLog(owner, copy!, web.shop).then((n) => { if (n) console.log(`${n} lines of the log were copied out.`); },
+    (error) => { console.error(`  [log copy] NOT copied: ${(error as Error).message}`); }).then(() => { setTimeout(send, 60 * 60_000).unref(); });
+  if (copy) void send(); else console.log("The log is not copied out: PLUMB_COPY is off.");
+}
+
+const app = createServer((req, res) => {
+  if (stopping) return void req.destroy();
+  const answered = handle(req, res).catch((error) => console.error(error)).finally(() => underWay.delete(answered));
+  underWay.add(answered);
+});
+app.listen(port, web ? "0.0.0.0" : "127.0.0.1", () => {
+  if (web) return console.log(`Plumb is on the web at https://${web.host} for ${web.shop}, for ${web.people.size} people.`);
   console.log(`Plumb is at http://localhost:${port} for ${session.shop}, as ${session.actor} (${session.role}). Press Ctrl+C to stop.`);
 });

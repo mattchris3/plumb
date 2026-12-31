@@ -30,8 +30,12 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+/** On the web, a request after the sign-in ran out is sent on to the sign-in page, which only a whole page can show. */
+function signedIn(response) { if (response.type === "opaqueredirect" || response.status === 401) throw new Error(S.signInAgain); }
+
 async function api(path, send) {
-  const response = await fetch(path, send ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(send) } : undefined);
+  const response = await fetch(path, send ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(send), redirect: "manual" } : { redirect: "manual" });
+  signedIn(response);
   const data = localise(await response.json().catch(() => ({})));
   if (!response.ok) throw new Error(data.error || S.failed);
   return data;
@@ -1545,8 +1549,9 @@ function pickedFiles(of, draw) {
 /** Send one file as it is, or a small message. */
 async function post(path, payload) {
   const response = await fetch(path, payload instanceof Blob
-    ? { method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload }
-    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    ? { method: "POST", headers: { "content-type": "application/octet-stream" }, body: payload, redirect: "manual" }
+    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), redirect: "manual" });
+  signedIn(response);
   const data = localise(await response.json().catch(() => ({})));
   if (!response.ok) throw new Error(data.error || S.failed);
   return data;
@@ -2304,7 +2309,17 @@ function setupPage() {
       result].filter(Boolean));
   };
   load().catch((error) => box.replaceChildren(el("p", { class: "act" }, error.message)));
-  return el("div", { class: "detail" }, el("div", { class: "detailTitle" }, D.question), el("div", { class: "detailSub" }, D.sub), box);
+  const delivery = el("div", { class: "detail" }, el("div", { class: "detailTitle" }, D.question), el("div", { class: "detailSub" }, D.sub), box);
+  return shop?.web && shop.role === "owner" ? el("div", {}, delivery, visitsBox()) : delivery;
+}
+
+/** When Plumb's own people looked at this shop. Only on the web, and only for the owner. */
+function visitsBox() {
+  const V = S.visits, list = el("div", {}, el("p", { class: "quiet" }, "…"));
+  api("/api/visits").then(({ visits }) => list.replaceChildren(visits.length
+    ? el("ul", { class: "wordList" }, visits.map((v) => el("li", {}, el("span", {}, v.actor), el("b", {}, stamp(v.at))))) : el("p", { class: "quiet" }, V.none)),
+  (error) => list.replaceChildren(el("p", { class: "act" }, error.message)));
+  return el("div", { class: "detail" }, el("div", { class: "detailTitle" }, V.title), el("div", { class: "detailSub" }, V.sub), list);
 }
 
 // The lists whose size is the figure on a card.
@@ -2399,7 +2414,7 @@ function drawTopbar(title, onAsk) {
     el("div", {}, el("div", { class: "title" }, title), el("div", { class: "sub" }, shop && o ? S.top.sub(shop.shop, day(o.sales_through)) : "")),
     el("div", { class: "tools" }, o && el("div", { class: "fresh" }, el("i"), S.top.stock(day(o.data_date))), language, look, toggle, account,
       accountOpen && shop && el("div", { class: "dropdown", on: { click: (e) => e.stopPropagation() } },
-        el("div", { class: "name" }, shop.actor), el("div", { class: "role" }, `${S.top.roles[shop.role] ?? shop.role} · ${shop.shop}`), el("div", { class: "note" }, S.top.noSignIn))));
+        el("div", { class: "name" }, shop.actor), el("div", { class: "role" }, `${S.top.roles[shop.role] ?? shop.role} · ${shop.shop}`), shop.web ? el("a", { class: "note", href: "/cdn-cgi/access/logout" }, S.top.signOut) : el("div", { class: "note" }, S.top.noSignIn))));
 }
 document.addEventListener("click", () => { if (accountOpen) { accountOpen = false; topbar.querySelector(".dropdown")?.remove(); topbar.querySelector(".account")?.setAttribute("aria-expanded", "false"); } });
 
