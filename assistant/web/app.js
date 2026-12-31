@@ -675,7 +675,8 @@ function todoRound(open, unknown, onPage) {
 }
 
 /** listed: the page with only what waits for a person. */
-function accuracyPage(listed = false) {
+function accuracyPage(which = "", asked = "") {
+  const listed = which === "suggestions", weekly = which === "week";
   const A = S.accuracy, C = A.cards;
   const body = el("div", {}, el("p", { class: "quiet" }, "…"));
   const kpi = (label, value, note, cls) => el("div", { class: "kpiCard" + (cls ? " " + cls : "") },
@@ -685,7 +686,7 @@ function accuracyPage(listed = false) {
   const section = (title, about, ...inside) => el("div", { class: "detail" }, el("div", { class: "detailTitle" }, title),
     about ? el("div", { class: "detailSub" }, about) : null, inside);
 
-  function openAnswer(r) {
+  function openAnswer(r, _row, time = stamp) {
     const P = A.panel;
     const note = el("input", { type: "text", "aria-label": P.why, placeholder: P.why, maxlength: "500" });
     const mark = (verdict) => async () => {
@@ -696,7 +697,7 @@ function accuracyPage(listed = false) {
     if (modal.hidden) cameFrom = document.activeElement;
     modal.replaceChildren(el("div", { class: "window suggestion", role: "complementary", "aria-label": r.question },
       el("header", {}, el("div", {}, el("h2", {}, r.question),
-        el("div", { class: "quiet", style: "margin-top:4px" }, [stamp(r.at), `${r.actor} (${S.top.roles[r.role] ?? r.role})`, r.turn > 1 ? P.followUp(r.turn) : null].filter(Boolean).join(" · "))), close),
+        el("div", { class: "quiet", style: "margin-top:4px" }, [time(r.at), `${r.actor} (${S.top.roles[r.role] ?? r.role})`, r.turn > 1 ? P.followUp(r.turn) : null].filter(Boolean).join(" · "))), close),
       el("div", { class: "body" },
         el("p", {}, state(r)),
         el("div", { class: "kpiLabel" }, P.answer), el("p", { class: "answerText" }, r.answer),
@@ -777,8 +778,37 @@ function accuracyPage(listed = false) {
     { head: A.cols.why, cls: "wrap", cell: (r) => r.flags.join(" · ") || (r.verdict === "wrong" ? A.states.wrong : "") },
     { head: A.cols.state, cell: state }], rows, { open: openAnswer }) : el("p", { class: "empty" }, none);
 
+  // One week: what to read first, then what came up. Every count is made by code (week.ts).
+  function weekView(w) {
+    const K = A.week, c = w.counts, at = w.weeks.findIndex((x) => x.week === w.week);
+    const go = (to, words) => to ? el("a", { class: "fullPage", style: "margin-right:16px", href: `#accuracy/week/${to.week}` }, words) : null;
+    // in the shops' own time, or a question of Monday morning would carry Sunday's date for a reader in Europe
+    const there = (iso) => new Date(iso).toLocaleString(LOCALE, { timeZone: "Asia/Jakarta", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const need = (key) => A.misses.needs[key] ?? key, back = el("a", { class: "fullPage back", href: "#accuracy" }, A.backHere);
+    if (!w.week) return [back, el("p", { class: "empty" }, K.none)];
+    return [back, el("h2", { class: "todoTitle" }, K.of(day(w.week)), w.so_far ? [" ", badge(K.soFar)] : null),
+      el("p", { class: "quiet", style: "margin-bottom:12px" }, K.zone),
+      el("p", {}, go(w.weeks[at + 1], K.before), go(w.weeks[at - 1], K.after)),
+      el("div", { class: "kpiRow" },
+        kpi(K.questions, number(c.questions), K.how(c.typed, c.tapped), "total"),
+        kpi(K.full, c.counted ? A.of(c.full, c.counted) : "–", K.fullNote(c.kept, c.unlabelled)),
+        kpi(K.days, A.of(c.owner_days, 7), K.daysNote(c.days)),
+        kpi(K.told, number(c.decisions + c.corrections), K.toldNote(c.decisions, c.corrections))),
+      c.first ? el("p", { class: "weekFirst" }, K.first(need(c.first), c.needs.find((n) => n.need === c.first))) : null,
+      section(K.read, K.readAbout, w.read.length ? table([
+        { head: A.cols.question, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, there(r.at))] },
+        { head: A.cols.why, cls: "wrap", cell: (r) => [K.whys[r.why], ["not_answered", "partly"].includes(r.why) && (K.reasons[r.reason] || r.missing)
+          ? el("span", { class: "under" }, [K.reasons[r.reason], r.missing].filter(Boolean).join(": ")) : null] },
+        { head: A.cols.state, cell: state }], w.read, { open: (r, row) => openAnswer(r, row, there) }) : el("p", { class: "empty" }, K.nothing), w.more ? el("p", { class: "quiet" }, K.more(w.more)) : null),
+      section(K.needs, K.needsAbout, c.needs.length ? table([{ head: K.need, cell: (n) => need(n.need) }, { head: K.asked, n: true, cell: (n) => number(n.asked) },
+        { head: K.full, n: true, cell: (n) => n.counted ? A.of(n.full, n.counted) : "–" }], c.needs) : el("p", { class: "empty" }, K.noNeeds)),
+      w.decided.length ? section(K.decided, null, table([{ head: K.said, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, there(r.at))] },
+        { head: K.item, cell: (r) => r.told_item ?? "" }], w.decided, { open: (r, row) => openAnswer(r, row, there) }), w.more_decided ? el("p", { class: "quiet" }, K.more(w.more_decided)) : null) : null].filter(Boolean);
+  }
+
   async function load() {
     try {
+      if (weekly) return body.replaceChildren(...weekView(await api(`/api/week?week=${encodeURIComponent(asked)}`)));
       const [{ changes, misses = [], failed }, waiting, d] = await Promise.all([api("/api/changes").catch((error) => ({ changes: [], failed: error.message })),      // the rest of the page still shows
         api("/api/accuracy"), listed ? null : api("/api/accuracy?all=1")]);
       const seen = readTodo().seen, W = A.changes;
@@ -802,6 +832,7 @@ function accuracyPage(listed = false) {
           kpi(C.clean, t.answers ? A.percent(t.clean, t.answers) : "–", C.cleanNote(t.answers)),
           kpi(C.auditor, d.agreement.judged ? A.percent(d.agreement.agreed, d.agreement.judged) : C.auditorNone, C.auditorNote(d.agreement)),
           kpi(C.waiting, number(t.waiting), C.waitingNote(t))),
+        el("p", {}, el("a", { class: "fullPage", href: "#accuracy/week" }, A.week.open)),
         ...[failed ? section(W.title, null, el("p", {}, failed)) : inUse.length ? section(W.inUseTitle, null, ...inUse.map(changeCard)) : null].filter(Boolean),
         section(A.given, null, answers(d.rows, A.noneAll)),
         section(A.runs, A.runsAbout, d.runs.length ? table([
@@ -818,11 +849,11 @@ function accuracyPage(listed = false) {
           : el("p", { class: "empty" }, A.noFlags)),
         ...(d.weeks.length ? [section(A.weeksTitle, null, table([
           { head: A.weekCols.week, cell: (w) => day(w.week) }, { head: A.weekCols.answers, n: true, cell: (w) => number(w.answers) },
-          { head: A.weekCols.clean, n: true, cell: (w) => A.of(w.clean, w.answers) }, { head: A.weekCols.wrong, n: true, cell: (w) => number(w.wrong) }], d.weeks))] : []));
+          { head: A.weekCols.clean, n: true, cell: (w) => A.of(w.clean, w.answers) }, { head: A.weekCols.wrong, n: true, cell: (w) => number(w.wrong) }], d.weeks, { open: (w) => { location.hash = `#accuracy/week/${w.week}`; } }))] : []));
     } catch (error) { body.replaceChildren(el("p", { class: "act" }, error.message)); }
   }
   load();
-  return listed ? [body] : [el("p", { class: "quiet", style: "margin-bottom:18px" }, A.about), body];
+  return listed || weekly ? [body] : [el("p", { class: "quiet", style: "margin-bottom:18px" }, A.about), body];
 }
 function openChat() {
   chat.replaceChildren(el("div", { class: "chatHead" }, el("span", {}, el("span", {}, "✦"), S.top.assistant),
@@ -2365,7 +2396,7 @@ function draw() {
   } else if (d === "accuracy") {
     sectionKey = "accuracy";
     title = S.accuracy.title;
-    view = accuracyPage(s === "suggestions");
+    view = accuracyPage(s, p);
     document.title = `${title} · ${S.product}`;
   } else if (isItem) {
     sectionKey = "items";

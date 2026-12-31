@@ -27,6 +27,7 @@ import { callTool, TOOLS, type Role, type Session } from "./tools.js";
 import { answer, checkAndSave, judge, newConversation, type Checked, type Conversation } from "./plumb.js";
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
+import { weekOf } from "./week.js";
 import { notice, savedRows, since, suggestLine } from "./notice.js";
 import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict, wordChange, wordOf } from "./playbook.js";
 import { shortNames } from "./names.js";
@@ -663,7 +664,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     const { rows: flags } = await owner.query(
       `select flag, count(*)::int as n from plumb.answers, unnest(flags) as flag where shop = $1 group by 1 order by 2 desc, 1`, [session.shop]);
     const { rows: weeks } = await owner.query(
-      `select date_trunc('week', at)::date::text as week, count(*)::int as answers, count(*) filter (where cardinality(flags) = 0)::int as clean,
+      `select date_trunc('week', at at time zone 'Asia/Jakarta')::date::text as week, count(*)::int as answers, count(*) filter (where cardinality(flags) = 0)::int as clean,
               count(*) filter (where verdict = 'wrong')::int as wrong
        from plumb.answers where shop = $1 group by 1 order by 1 desc limit 12`, [session.shop]);
     const { rows } = await owner.query(
@@ -686,6 +687,14 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
       [session.shop, session.actor, session.role, "accuracy", JSON.stringify(all ? { all: true } : {}), true, rows.length]);
     return { totals, agreement, flags, weeks: weeks.reverse(), runs,
       rows: rows.map((r) => ({ ...r, id: Number(r.id), audit: r.audit ? { verdict: r.audit.verdict, problems: r.audit.problems ?? [] } : null })) };
+  },
+
+  // One week of real questions, counted (week.ts): what came up, how much got a full answer, and what to read first.
+  "GET /api/week": async (_req, url) => {
+    if (session.role !== "owner") throw new Refused(403, `The ${session.role} role cannot see this.`);
+    const week = await weekOf(owner, session.shop, url.searchParams.get("week"));
+    await reader.query("select plumb.log_call($1, $2, $3, $4, $5::jsonb, $6, $7)", [session.shop, session.actor, session.role, "week", JSON.stringify({ week: week.week }), true, week.read.length + week.decided.length]);
+    return week;
   },
 
   // Changes to how Plumb talks, for every shop (playbook.ts). A yes ends in a commit, so this is only for the copy of

@@ -243,6 +243,8 @@ tbody tr.open:hover, tbody tr.open:focus-visible { background: rgba(255,255,255,
 body.itemOpen #page { padding-right: 484px; }
 @media (min-width: 1101px) { body.itemOpen #page.whole { padding-right: 460px; } }
 .fullPage { display: inline-block; margin-bottom: 16px; font-size: 12px; color: var(--gray-400); text-decoration: none; border-bottom: 1px solid var(--gray-700); }
+td.wrap .nm { overflow-wrap: anywhere; }
+.weekFirst { font-size: 15px; margin-bottom: 20px; }
 .fullPage:hover { color: var(--white); border-bottom-color: var(--gray-400); }
 .itemPage .crumbs { margin-top: 0; }
 .itemPage .detailSub { margin-bottom: 24px; }

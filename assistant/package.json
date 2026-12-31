@@ -9,6 +9,7 @@
     "suggest": "tsx src/suggest.ts",
     "decide": "tsx src/decide.ts",
     "review": "tsx src/review.ts",
+    "week": "tsx src/weekcheck.ts",
     "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
