@@ -51,7 +51,7 @@ const freshness = () => shop?.overview ? S.freshness({ stock: day(shop.overview.
 const TONES = { "order now": "urgent", "out of stock": "urgent", "does not add up": "urgent", "not on the stock list": "urgent", return: "urgent",
   "order soon": "warning", "check first": "warning", "adds up after a manual adjustment": "warning",
   fine: "positive", "adds up": "positive", sale: "positive" };
-const badge = (text, tone) => text ? el("span", { class: `badge ${tone ?? TONES[text] ?? ""}` }, say(text)) : "";
+const badge = (text, tone) => { const words = text ? String(say(text)) : ""; return text ? el("span", { class: `badge ${tone ?? TONES[text] ?? ""}` }, words.charAt(0).toUpperCase() + words.slice(1)) : ""; };
 
 /** A table from rows and columns. A column is { head, cell(row), n: right-aligned }. */
 function table(columns, rows, extra = {}) {
@@ -60,7 +60,7 @@ function table(columns, rows, extra = {}) {
     el("tbody", {}, rows.map((r) => {
       const tr = el("tr", extra.open ? { class: "open", tabindex: "0", on: {
         click: () => extra.open(r, tr), keydown: (e) => { if (e.key === "Enter") extra.open(r, tr); } } } : {},
-        columns.map((c) => el("td", { class: c.cls ?? (c.n ? "n" : null) }, c.cell(r))));
+        columns.map((c) => el("td", { class: c.cls ?? (c.n ? "n" : null), "data-head": typeof c.head === "string" ? c.head : null }, c.cell(r))));
       return tr;
     }))));
 }
@@ -275,7 +275,12 @@ function inside({ from, to }) {
   return [move(from, 1), move(to, -1)];
 }
 
-const itemCell = (r) => [el("span", { class: "nm" }, r.item_name), el("span", { class: "under" }, [r.item, r.category].filter(Boolean).join(" · "))];
+// Every category has its own colour, the same on every page. There are eight; with more categories they come round again.
+const colourOf = (category) => { const at = (shop?.categories ?? []).indexOf(String(category ?? "").trim().toLowerCase()); return at < 0 ? "var(--cat-none)" : `var(--cat-${at % 8})`; };
+/** An item's picture on its category's colour, or the first letter of its name. */
+const tile = (r) => el("span", { class: "tile", "aria-hidden": "true", style: `--c:${colourOf(r.category)}` },
+  shop?.pictures?.includes(r.item) ? el("img", { src: `/api/pictures/image?code=${encodeURIComponent(r.item)}`, alt: "", loading: "lazy" }) : (r.item_name ?? "?").trim().charAt(0).toUpperCase());
+const itemCell = (r) => el("div", { class: "who" }, tile(r), el("div", {}, el("span", { class: "nm" }, r.item_name), el("span", { class: "under" }, [r.item, r.category].filter(Boolean).join(" · "))));
 
 // ---------------------------------------------------------------- Ask Plumb
 
@@ -437,7 +442,7 @@ async function savePicture(source, title, note) {
   await document.fonts.ready;
   const FONT = '"DM Sans", system-ui, sans-serif', PAD = 28, GAP = 28, ROW = 50, SCALE = 2;
   const lines = (cell) => { const nm = cell.querySelector(".nm"); const tag = cell.querySelector(".badge");
-    return nm ? [nm.textContent, cell.querySelector(".under")?.textContent ?? ""] : [cell.textContent, "", tag && getComputedStyle(tag).color]; };
+    return nm ? [nm.textContent, cell.querySelector(".under")?.textContent ?? ""] : [cell.textContent, "", tag && (tag.matches(".urgent") ? "#fb7185" : tag.matches(".warning") ? "#fbbf24" : tag.matches(".positive") ? "#34d399" : "#a1a1aa")]; };      // the picture is always dark, whatever the screen is
   const heads = [...source.querySelectorAll("th")].map((c) => ({ text: c.textContent, right: c.classList.contains("n") }));
   const body = [...source.querySelectorAll("tbody tr")].map((tr) => [...tr.cells].map(lines));
   const canvas = document.createElement("canvas"), g = canvas.getContext("2d");
@@ -594,7 +599,7 @@ function suggestionsTab(chosen) {
       about.go && shop?.role === "owner" ? el("a", { class: "btn", href: about.go.href }, about.go.label) : null,
       el("h3", {}, G.askTitle),
       el("div", { class: "chips" }, [about.ask, ...about.more(at.first ?? {})].map((q) => el("button", { type: "button", on: { click: () => put(q) } }, q))),
-      ...(LISTS[at.list] ? [el("h3", {}, G.items), ...[listPage(at.list)].flat()] : []),
+      ...(LISTS[at.list] ? [el("h3", {}, G.items), ...listPage(at.list).inside] : []),
       el("div", { class: "source" }, freshness())].filter(Boolean));
   }).catch((error) => { main.replaceChildren(el("p", { class: "act" }, error.message)); box.classList.add("chosen"); });
   return [box];
@@ -935,7 +940,7 @@ const LISTS = {
   top_sellers: { open: true, cols: [{ head: C.item, cls: "wrap", cell: itemCell }, { head: C.times, n: true, cell: (r) => number(r.times_sold_in_window) },
     { head: C.now, n: true, cell: (r) => qty(r.sold_in_window, r.unit) }, { head: C.timesSince, n: true, cell: (r) => number(r.times_sold_since_start) },
     { head: C.sinceStart, n: true, cell: (r) => qty(r.sold_since_start, r.unit) }, { head: C.stock, n: true, cell: (r) => r.in_stock === null ? "" : qty(r.in_stock, r.unit) }] },
-  categories: { cols: [{ head: C.category, cls: "wrap", cell: (r) => el("span", { class: "nm" }, r.category) }, { head: C.unit, cell: (r) => r.unit },
+  categories: { cols: [{ head: C.category, cls: "wrap", cell: (r) => el("div", { class: "who" }, tile({ item_name: r.category, category: r.category }), el("span", { class: "nm" }, r.category)) }, { head: C.unit, cell: (r) => r.unit },
     { head: C.items, n: true, cell: (r) => number(r.items) }, { head: C.itemsSold, n: true, cell: (r) => number(r.items_sold_in_window) },
     { head: C.times, n: true, cell: (r) => number(r.times_sold_in_window) }, { head: C.now, n: true, cell: (r) => qty(r.sold_in_window, r.unit) },
     { head: C.before, n: true, cell: (r) => qty(r.sold_window_before, r.unit) }, trendCols[3]] },
@@ -1014,14 +1019,14 @@ function listPage(name) {
     on: { input: (e) => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value.trim(); state.page = 1; load(); }, 250); } } });
   search.value = state.q;
   // The bar of groups above the list: All, then one tab per group with how many rows it holds.
-  const groupBar = def.groups ? el("nav", { class: "tabRow groupRow", "aria-label": L.groupsLabel }) : null;
+  const groupBar = def.groups ? el("nav", { class: "groupRow", "aria-label": L.groupsLabel }) : null;
   const familyBar = def.groups && state.group ? el("nav", { class: "chipRow", "aria-label": L.familiesLabel }) : null;
-  const tab = (href, label, n, on) => el("a", { href, "aria-current": on ? "page" : null }, label, el("span", { class: "n" }, number(n)));
+  const tab = (href, label, n, on, colour) => el("a", { href, "aria-current": on ? "page" : null, style: colour ? `--c:${colour}` : null }, label, el("span", { class: "n" }, number(n)));
   async function drawGroups() {
     try {
       const { groups } = await api(`/api/groups?list=${name}`);
       const all = groups.reduce((n, g) => n + g.rows, 0);
-      groupBar.replaceChildren(tab(address(""), L.all, all, !state.group), ...groups.map((g) => tab(address(g.name), say(g.name), g.rows, state.group === g.name)));
+      groupBar.replaceChildren(tab(address(""), L.all, all, !state.group), ...groups.map((g) => tab(address(g.name), say(g.name), g.rows, state.group === g.name, colourOf(g.name))));
       if (!familyBar) return;
       // Inside a category: the families of items whose names start with the same word, and the rest as Other.
       const fam = await api(`/api/groups?list=${name}&group=${encodeURIComponent(state.group)}`);
@@ -1046,22 +1051,23 @@ function listPage(name) {
   }
   load();
   const list = [filterBar, el("div", { class: "bar" }, count, name === "files" || name === "loads" ? null : search), body, foot, def.after?.()].filter(Boolean);
-  if (!def.groups) return sum ? { above: sum, inside: list } : list;
+  if (!def.groups) return { above: sum, inside: list, asList: true };
   if (state.family) {
     // A family is a page of its own: where it sits, its name, and only its items.
     const label = state.family === "~other" ? L.other : state.family;
-    return { title: label, sub: L.familyAbout(label, say(state.group), state.family === "~other"), inside: [
+    return { asList: true, title: label, sub: L.familyAbout(label, say(state.group), state.family === "~other"), inside: [
       el("nav", { class: "crumbs", "aria-label": L.crumbs }, el("a", { href: address("") }, S.tree.data.items), "›",
         el("a", { href: address(state.group) }, state.group), "›", el("span", {}, label)), ...list] };
   }
   drawGroups();
-  return [groupBar, familyBar, ...list];
+  return { inside: [groupBar, familyBar, ...list], asList: true };
 }
 
 // ---------------------------------------------------------------- Pages that are not plain lists
 
 // One drawn mark per section of the Sales dashboard, all in the same stroke.
 const MARKS = {
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2.5v2 M12 19.5v2 M2.5 12h2 M19.5 12h2 M5.3 5.3l1.4 1.4 M17.3 17.3l1.4 1.4 M5.3 18.7l1.4-1.4 M17.3 6.7l1.4-1.4", moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z",
   lines: "M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6",
   velocity: "M4 17a8 8 0 1 1 16 0 M12 17l4-6",
   trends: "M4 18l5-6 4 3 7-9 M15 6h5v5",
@@ -1285,7 +1291,7 @@ function filesPage() {
     typed.focus();
   }
   if (shop?.role === "owner") offer();
-  return { title: file, sub: F.about(L.sections[section]), inside: [
+  return { asList: true, title: file, sub: F.about(L.sections[section]), inside: [
     el("nav", { class: "crumbs", "aria-label": L.crumbs }, el("a", { href: "#imports/files/sources" }, F.back), "›", el("span", {}, file)),
     tiles, dates, el("div", { class: "bar" }, count), body, foot, el("p", { class: "note" }, F.note), manage] };
 }
@@ -2341,7 +2347,7 @@ function treePage(doorKey, sectionKey, pageKey) {
   const leafKey = section.pages ? pageKey : sectionKey;
   const made = (section.pages ? section.pages[pageKey] : section.page)();
   const leaf = Array.isArray(made) ? { inside: made } : made;
-  return [sectionBar, chooser, leaf.above, el("div", { class: "detail" },
+  return [sectionBar, chooser, leaf.above, el("div", { class: leaf.asList ? "detail asList" : "detail" },
     el("div", { class: "detailTitle" }, leaf.title ?? (section.pages ? S.tree[sectionKey][pageKey] : S.tree[doorKey][sectionKey])),
     el("div", { class: "detailSub" }, leaf.sub ?? S.about[leafKey]?.(shop?.overview ?? {}) ?? ""),
     leaf.inside, el("div", { class: "source" }, freshness()))];
@@ -2383,9 +2389,15 @@ function drawTopbar(title, onAsk) {
   // The button names the other language, in that language. The page is built again in it, and an open chat comes along.
   const other = Object.keys(LANGUAGES).find((k) => k !== LANGUAGE);
   const language = el("button", { class: "language", type: "button", lang: other, disabled: talk.busy, on: { click: () => switchLanguage(other) } }, LANGUAGES[other]);
+  const light = document.documentElement.classList.contains("light"), named = light ? S.top.dark : S.top.light;
+  const look = el("button", { class: "chatToggle look", type: "button", title: named, "aria-label": named, on: { click: () => {
+    document.documentElement.classList.toggle("light", !light);
+    try { localStorage.setItem("plumb-look", light ? "dark" : "light"); } catch { /* only until the page is closed */ }
+    drawTopbar(title, onAsk); topbar.querySelector(".look").focus();
+  } } }, mark(light ? "moon" : "sun"));
   topbar.replaceChildren(
     el("div", {}, el("div", { class: "title" }, title), el("div", { class: "sub" }, shop && o ? S.top.sub(shop.shop, day(o.sales_through)) : "")),
-    el("div", { class: "tools" }, o && el("div", { class: "fresh" }, el("i"), S.top.stock(day(o.data_date))), language, toggle, account,
+    el("div", { class: "tools" }, o && el("div", { class: "fresh" }, el("i"), S.top.stock(day(o.data_date))), language, look, toggle, account,
       accountOpen && shop && el("div", { class: "dropdown", on: { click: (e) => e.stopPropagation() } },
         el("div", { class: "name" }, shop.actor), el("div", { class: "role" }, `${S.top.roles[shop.role] ?? shop.role} · ${shop.shop}`), el("div", { class: "note" }, S.top.noSignIn))));
 }

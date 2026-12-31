@@ -18,7 +18,7 @@ export const ID = {
     sub: (shop, sales) => `${shop} · Penjualan tercatat sampai ${sales}`,
     stock: (d) => `Stok per ${d}`,
     assistant: "Tanya Plumb", sections: "Bagian",
-    account: "Akun",
+    account: "Akun", light: "Ganti ke mode terang", dark: "Ganti ke mode gelap",
     noSignIn: "Belum ada proses masuk. Nama pengguna ditentukan saat server dinyalakan.",
     roles: { owner: "pemilik", staff: "staf" },
   },

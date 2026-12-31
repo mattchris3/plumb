@@ -19,7 +19,7 @@ export const EN = {
     sub: (shop, sales) => `${shop} · Sales entered up to ${sales}`,
     stock: (d) => `Stock as of ${d}`,
     assistant: "Ask Plumb", sections: "Sections",
-    account: "Account",
+    account: "Account", light: "Switch to light mode", dark: "Switch to dark mode",
     noSignIn: "No sign-in yet. Who is asking is set when the server starts.",
     roles: { owner: "owner", staff: "staff" },
   },

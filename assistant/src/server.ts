@@ -499,7 +499,9 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   // Who is asking, and how fresh the data is.
   "GET /api/shop": async () => {
     const overview = await callTool(session, "shop_overview", {});
-    return { ...session, overview: overview.isError ? null : JSON.parse(overview.text)[0] ?? null };
+    // For the lists: every category in one fixed order, so each keeps its colour on every page, and the items that have a picture.
+    const { rows } = await owner.query("select distinct lower(btrim(category)) as name from plumb.v_items where shop = $1 and item_kind = 'stock' and category is not null order by 1", [session.shop]).catch(() => ({ rows: [] }));      // colours are a nicety: without them the app still opens
+    return { ...session, overview: overview.isError ? null : JSON.parse(overview.text)[0] ?? null, categories: rows.map((r) => r.name), pictures: [...await savedPictures()] };
   },
 
   // The suggestions: what is worth looking at today. No AI: they come from the same tool the assistant calls
