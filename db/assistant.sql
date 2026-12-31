@@ -90,6 +90,7 @@ alter table plumb.answers add column if not exists audit jsonb;   -- the auditor
 -- column existed have none.
 alter table plumb.answers add column if not exists conversation text;
 create index if not exists answers_shop_conversation on plumb.answers (shop, conversation);
+alter table plumb.answers add column if not exists forgotten_at timestamptz;   -- when its words were deleted, see forget_old_words
 alter table plumb.answers enable row level security;
 
 -- What each question was about and whether the owner got it, worked out in assistant/src/needs.ts. It stands apart from
@@ -110,6 +111,19 @@ create index if not exists needs_shop on plumb.needs (shop, need);
 alter table plumb.needs add column if not exists told text check (told in ('decision', 'correction'));
 alter table plumb.needs add column if not exists told_item text;
 alter table plumb.needs enable row level security;
+
+-- What the owner did with order advice, asked with one tap at most once a day (assistant/src/followup.ts). A line is
+-- written when it is asked; did stays empty until they tap.
+create table if not exists plumb.followups (
+  answer_id bigint primary key references plumb.answers on delete cascade,
+  shop      text not null,
+  actor     text not null,
+  asked_on  date not null,                        -- the day in Jakarta
+  did       text check (did in ('ordered', 'changed', 'not_ordered', 'skipped')),
+  at        timestamptz,
+  unique (shop, actor, asked_on)
+);
+alter table plumb.followups enable row level security;
 
 -- What a shop taught Plumb about itself. For now its own words for items: "the oak one" is item 200103. Only the owner
 -- adds one, by saying yes in the app, and only for their own shop. Taking one back ends it and keeps the line, so the
@@ -175,12 +189,12 @@ begin
      set verdict = p_verdict, note = p_note,
          judged_by = case when p_verdict is null then null else p_actor end,
          judged_at = case when p_verdict is null then null else now() end
-   where id = p_id and shop = p_shop;
+   where id = p_id and shop = p_shop and forgotten_at is null;      -- no new words on an answer whose words were deleted
   if not found then
     return false;
   end if;
   perform plumb.log_call(p_shop, p_actor, p_role, 'answer_' || coalesce(p_verdict, 'unjudged'),
-                         jsonb_build_object('answer', p_id, 'note', p_note), true, 1);
+                         jsonb_build_object('answer', p_id, 'has_note', coalesce(p_note, '') <> ''), true, 1);      -- never the note itself: the log cannot be emptied
   return true;
 end $$;
 
@@ -208,6 +222,41 @@ do $$ begin
     grant execute on function plumb.log_told(bigint, text, text, text) to plumb_reader;
   end if;
 end $$;
+
+-- Words are kept for 12 months (decided 27 December 2026). After that the question, the answer and everything that quotes
+-- them go for good, and only the labels stay: when, who, which need, how it went, right or wrong. A session kept under
+-- Sessions goes with its words. It covers every shop and returns how many answers it emptied. The app runs it when it
+-- starts and once a day, and every load runs it too.
+create or replace function plumb.forget_old_words()
+returns integer language plpgsql security definer set search_path = plumb, pg_temp as $$
+declare
+  v_shop  record;
+  v_total integer := 0;
+begin
+  for v_shop in
+    with old as (
+      update plumb.answers a
+         set question = '', answer = '', note = null, untraced = '{}', forgotten_at = now(),
+             tool_calls = coalesce((select jsonb_agg(c - 'input') from jsonb_array_elements(case jsonb_typeof(a.tool_calls) when 'array' then a.tool_calls else '[]' end) c where jsonb_typeof(c) = 'object'), '[]'),
+             audit = case when a.audit is null then null else jsonb_build_object('verdict', a.audit -> 'verdict', 'problems', '[]'::jsonb) end
+       where a.at < now() - interval '12 months' and a.forgotten_at is null
+      returning a.id, a.shop),
+    labels as (update plumb.needs n set missing = null from old where n.answer_id = old.id)
+    select shop, count(*)::int as n from old group by shop
+  loop
+    v_total := v_total + v_shop.n;
+    perform plumb.log_call(v_shop.shop, 'plumb', 'owner', 'forget_words', jsonb_build_object('answers', v_shop.n), true, v_shop.n);
+  end loop;
+  -- A session's title is its first question, so it goes too, or becomes the first question that is still there.
+  if v_total > 0 then
+    delete from plumb.sessions s where exists (select 1 from plumb.answers a where a.shop = s.shop and a.conversation = s.id and a.forgotten_at is not null)
+      and not exists (select 1 from plumb.answers a where a.shop = s.shop and a.conversation = s.id and a.forgotten_at is null);
+    update plumb.sessions s set title = (select a.question from plumb.answers a where a.shop = s.shop and a.conversation = s.id and a.forgotten_at is null order by a.at, a.id limit 1)
+     where exists (select 1 from plumb.answers a where a.shop = s.shop and a.conversation = s.id and a.forgotten_at is not null);
+  end if;
+  return v_total;
+end $$;
+revoke all on function plumb.forget_old_words() from public;
 
 revoke all on function plumb.log_answer(text, text, text, integer, text, text, jsonb, text[], text[], integer, integer, integer, text, jsonb) from public;
 revoke all on function plumb.judge_answer(bigint, text, text, text, text, text) from public;

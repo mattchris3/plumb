@@ -28,6 +28,7 @@ import { answer, checkAndSave, judge, newConversation, type Checked, type Conver
 import { commandLine, ownerPool } from "./ownerdb.js";
 import { pool as reader } from "./db.js";
 import { weekOf } from "./week.js";
+import { DID, followupFor, saveFollowup } from "./followup.js";
 import { notice, savedRows, since, suggestLine } from "./notice.js";
 import { decide, fingerprint, keep, partFile, problem, readChanges, readPlaybook, readResult, undone, verdict, wordChange, wordOf } from "./playbook.js";
 import { shortNames } from "./names.js";
@@ -143,7 +144,7 @@ async function keepSession(id: string, keep: boolean) {
   if (keep) {
     // The first answer may still be with the auditor and not recorded yet, so ask the live conversation first.
     const title = conversations.get(id)?.asked?.[0] ?? (await owner.query(
-      `select question from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id limit 1`, [...who(), id])).rows[0]?.question;
+      `select question from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} and forgotten_at is null order by at, id limit 1`, [...who(), id])).rows[0]?.question;
     if (!title) throw new Refused(404, "No such session.");
     await owner.query("insert into plumb.sessions (shop, id, actor, title) values ($1, $2, $3, $4) on conflict do nothing", [session.shop, id, session.actor, title]);
   } else {
@@ -166,7 +167,7 @@ async function sessionOne(id: string) {
   if (!kept.rows.length) throw new Refused(404, "No such session.");
   const { rows } = await owner.query(
     `select id, at, question, answer, tool_calls, verdict, audit from plumb.answers
-     where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
+     where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} and forgotten_at is null order by at, id`, [...who(), id]);
   await logSession("session_open", { conversation: id }, rows.length);
   return { id, exchanges: rows.map((r) => ({ question: r.question, text: r.answer, judged: r.verdict, at: r.at, view: shownList(r.tool_calls ?? []),
     tools: (r.tool_calls ?? []).map((c: { tool: string; outcome: string }) => ({ tool: c.tool, outcome: c.outcome })),
@@ -178,7 +179,7 @@ async function sessionOne(id: string) {
  *  next answer's numbers are traced. Returns null when there is no such conversation for this person. */
 async function resume(id: string): Promise<Conversation | null> {
   const { rows } = await owner.query(
-    `select id, question, answer, at::text from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} order by at, id`, [...who(), id]);
+    `select id, question, answer, at::text from plumb.answers where shop = $1 and conversation = $${session.role === "owner" ? 2 : 3}${mine()} and forgotten_at is null order by at, id`, [...who(), id]);
   if (!rows.length) return null;
   const talk = newConversation();
   for (const r of rows) {
@@ -578,6 +579,17 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     return { conversation: id, text: a.text, stopped: a.stopped, next: a.next.map((n) => n.question), word: a.word, view: shownList(a.calls), tools: a.calls.map((c) => ({ tool: c.tool, outcome: c.outcome })), check: token };
   },
 
+  // One tap about yesterday's order advice, at most once a day and only for the owner (followup.ts).
+  "GET /api/followup": async () => ({ ask: session.role === "owner" ? await followupFor(owner, session.shop, session.actor) : null }),
+  "POST /api/followup": async (req) => {
+    if (session.role !== "owner") throw new Refused(403, "Only the owner is asked this.");
+    const input = await body(req), id = Number(input.id), did = String(input.did ?? "");
+    if (!Number.isInteger(id) || !(DID as readonly string[]).includes(did)) throw new Refused(400, "Say what you did, and about which advice.");
+    if (!await saveFollowup(owner, session.shop, session.actor, id, did)) throw new Refused(404, "This was answered already.");
+    await reader.query("select plumb.log_call($1, $2, $3, 'followup', $4::jsonb, true, 1)", [session.shop, session.actor, session.role, JSON.stringify({ answer: id, did })]);
+    return { ok: true };
+  },
+
   // What the shop has given Plumb so far: counts per kind of data and when each part was last loaded.
   // Counts and dates only, so any role may see it. The page works out the milestones from these.
   "GET /api/progress": async () => {
@@ -645,7 +657,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   "GET /api/accuracy": async (_req, url) => {
     if (session.role !== "owner") throw new Refused(403, `The ${session.role} role cannot see this.`);
     const all = url.searchParams.get("all") === "1";
-    const waiting = "eval_id is null and verdict is distinct from 'right' and (verdict = 'wrong' or cardinality(flags) > 0)";
+    const waiting = "eval_id is null and verdict is distinct from 'right' and (verdict = 'wrong' or cardinality(flags) > 0) and forgotten_at is null";
     const { rows: [totals] } = await owner.query(
       `select count(*)::int as answers, count(*) filter (where cardinality(flags) = 0)::int as clean,
               count(*) filter (where audit->>'verdict' = 'supported')::int as supported,
@@ -669,7 +681,7 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
        from plumb.answers where shop = $1 group by 1 order by 1 desc limit 12`, [session.shop]);
     const { rows } = await owner.query(
       `select id, at, actor, role, turn, question, answer, tool_calls, flags, untraced, verdict, note, eval_id, audit
-       from plumb.answers where shop = $1 ${all ? "" : `and ${waiting}`} order by ${all ? "" : "(verdict is null) desc, "}id desc limit 200`, [session.shop]);
+       from plumb.answers where shop = $1 and forgotten_at is null ${all ? "" : `and ${waiting}`} order by ${all ? "" : "(verdict is null) desc, "}id desc limit 200`, [session.shop]);
     // Test runs are files written by evals/run.py, not rows: a run happens on the command line.
     const folder = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "evals", "reports");
     const mineOnly = `${session.shop.replace(/ /g, "-")}-`;
@@ -1259,6 +1271,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 process.on("SIGINT", () => {
   Promise.all([...pendingImports.values(), ...pendingPictures.values()].map((p) => rm(p.dir, { recursive: true, force: true }))).finally(() => process.exit(0));
 });
+
+// The words of old questions go after 12 months, whichever shop they are from. A database from before this has no such function yet.
+const forget = () => owner.query("select plumb.forget_old_words() as n").then(({ rows }) => { if (rows[0].n) console.log(`${rows[0].n} answers are over 12 months old: their words are deleted, their labels stay.`); },
+  (error) => { console.error((error as { code?: string }).code === "42883" ? `The database is older than the app. Load the shop again: python3 db/load.py "${session.shop}" and its folder.` : `Old words were not deleted: ${(error as Error).message}`); });
+void forget();
+setInterval(forget, 24 * 60 * 60 * 1000).unref();
 
 createServer((req, res) => void handle(req, res)).listen(port, "127.0.0.1", () => {
   console.log(`Plumb is at http://localhost:${port} for ${session.shop}, as ${session.actor} (${session.role}). Press Ctrl+C to stop.`);

@@ -9,11 +9,11 @@ const ZONE = "Asia/Jakarta", READ = 50;      // the fullest texts one page shows
 const DAY = `(a.at at time zone '${ZONE}')::date`, MONDAY = `date_trunc('week', a.at at time zone '${ZONE}')::date`;
 
 /** What one saved message was: enough to count it, without its words. */
-export interface Asked { id: number; day: string; role: string; need: string | null; result: string | null; reason: string | null; how: string | null; again: boolean; told: string | null; verdict: string | null }
+export interface Asked { id: number; day: string; role: string; need: string | null; result: string | null; reason: string | null; how: string | null; again: boolean; told: string | null; verdict: string | null; did: string | null }
 export type Why = "correction" | "wrong" | "not_answered" | "partly" | "again";
 export interface NeedCount { need: string; asked: number; counted: number; full: number }
 export interface Counts { questions: number; typed: number; tapped: number; days: number; owner_days: number; counted: number; full: number; kept: number; unlabelled: number;
-  decisions: number; corrections: number; needs: NeedCount[]; first: string | null }
+  decisions: number; corrections: number; ordered: number; changed: number; not_ordered: number; needs: NeedCount[]; first: string | null }
 
 // A decision or a correction is something the owner told Plumb. It is counted apart, because there was nothing to answer.
 const isQuestion = (r: Asked) => r.told === null;
@@ -38,6 +38,8 @@ export function countWeek(rows: Asked[]): Counts {
   return { questions: questions.length, typed: questions.filter((r) => r.how === "typed").length, tapped: questions.filter((r) => r.how === "suggestion" || r.how === "next").length,
     days: new Set(rows.map((r) => r.day)).size, owner_days: new Set(rows.filter((r) => r.role === "owner").map((r) => r.day)).size, counted: counted.length, full: counted.filter(isFull).length, kept: questions.filter((r) => r.reason === "not_allowed").length,
     unlabelled: questions.filter((r) => r.need === null).length, decisions: rows.filter((r) => r.told === "decision").length, corrections: rows.filter((r) => r.told === "correction").length,
+    // What the owner did with order advice, from the one tap a day (followup.ts), in the week of the advice.
+    ordered: rows.filter((r) => r.did === "ordered").length, changed: rows.filter((r) => r.did === "changed").length, not_ordered: rows.filter((r) => r.did === "not_ordered").length,
     needs: listed, first: worst?.need ?? null };
 }
 
@@ -58,8 +60,8 @@ const weeksOf = async (db: Pool, shop: string) =>
   (await db.query<{ week: string; messages: number }>(`select ${MONDAY}::text as week, count(*)::int as messages from plumb.answers a where a.shop = $1 group by 1 order by 1 desc`, [shop])).rows;
 const rowsOf = async (db: Pool, shop: string, week: string) =>
   (await db.query<Asked>(
-    `select a.id::int as id, ${DAY}::text as day, a.role, n.need, n.result, n.reason, n.asked_how as how, coalesce(n.again, false) as again, n.told, a.verdict
-     from plumb.answers a left join plumb.needs n on n.answer_id = a.id where a.shop = $1 and ${MONDAY} = $2::date order by a.id`, [shop, week])).rows;
+    `select a.id::int as id, ${DAY}::text as day, a.role, n.need, n.result, n.reason, n.asked_how as how, coalesce(n.again, false) as again, n.told, a.verdict, f.did
+     from plumb.answers a left join plumb.needs n on n.answer_id = a.id left join plumb.followups f on f.answer_id = a.id where a.shop = $1 and ${MONDAY} = $2::date order by a.id`, [shop, week])).rows;
 
 /** One week of a shop: the one asked for, or the newest that has anything. */
 export async function weekOf(db: Pool, shop: string, asked?: string | null): Promise<Week> {
@@ -80,7 +82,7 @@ export async function weekOf(db: Pool, shop: string, asked?: string | null): Pro
 
 /** The same counts made by the database alone, in other words than the code above, to hold the page against. */
 export async function countInDatabase(db: Pool, shop: string, week: string): Promise<Record<string, number>> {
-  const from = `from plumb.answers a left join plumb.needs n on n.answer_id = a.id
+  const from = `from plumb.answers a left join plumb.needs n on n.answer_id = a.id left join plumb.followups f on f.answer_id = a.id
     where a.shop = $1 and a.at >= ($2::date)::timestamp at time zone '${ZONE}' and a.at < ($2::date + 7)::timestamp at time zone '${ZONE}'`;
   const open = "n.told is null and n.answer_id is not null and n.reason is distinct from 'not_allowed'", full = `${open} and n.result = 'answered' and a.verdict is distinct from 'wrong'`;
   const { rows: [all] } = await db.query(
@@ -90,6 +92,7 @@ export async function countInDatabase(db: Pool, shop: string, week: string): Pro
             count(*) filter (where ${open})::int as counted, count(*) filter (where ${full})::int as "full",
             count(*) filter (where n.told is null and n.reason = 'not_allowed')::int as kept, count(*) filter (where n.answer_id is null)::int as unlabelled,
             count(*) filter (where n.told = 'decision')::int as decisions, count(*) filter (where n.told = 'correction')::int as corrections,
+            count(*) filter (where f.did = 'ordered')::int as ordered, count(*) filter (where f.did = 'changed')::int as changed, count(*) filter (where f.did = 'not_ordered')::int as not_ordered,
             count(*) filter (where a.verdict = 'wrong' or n.told = 'correction'
               or a.verdict is null and ${open} and (n.result <> 'answered' or n.again))::int as to_read ${from}`, [shop, week]);
   const { rows } = await db.query(`select n.need, count(*)::int as asked, count(*) filter (where ${open})::int as counted, count(*) filter (where ${full})::int as "full" ${from} and n.need is not null and n.told is null group by 1`, [shop, week]);

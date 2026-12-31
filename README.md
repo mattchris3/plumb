@@ -106,6 +106,10 @@ This is an early version. Everything below runs on made-up data that ships with 
   A person reads the notes and decides. Nothing in Plumb changes by itself because of them.
 - The Accuracy page opens one week at a time (`src/week.ts`): what to read first, what people came for, and how much of it got
   a full answer. `npm run week -- --shop "<shop>"` holds every count on that page against the database.
+- The day after order advice, the owner is asked once, with one tap, what they did (`src/followup.ts`). At most one a day.
+- Words are kept for 12 months. After that questions and answers are emptied and only the labels stay (`plumb.forget_old_words`
+  in `db/assistant.sql`). The audit log keeps its look-ups, because it cannot be changed, and a question you turned into a private test
+  yourself stays in `evals/private` until you delete it there. Ask Plumb says that questions are saved.
 - When Plumb lacks what a question needs, the app says it was saved, once it really is. An owner who says what they decided, or
   that a figure is wrong, gets the same line (`src/told.ts`). Nothing they say changes a figure; a correction goes to the review.
 - This is not model training and nothing adjusts itself. Real questions decide what gets tested; a

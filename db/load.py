@@ -162,7 +162,8 @@ def main():
     if whole:
         used = "".join(f" and not exists (select 1 from plumb.{t} x where x.shop = i.shop and x.item = i.item_code)" for t in TABLES if t != "items")
         lines.append(f"delete from plumb.items i where i.shop = '{quoted}' and not exists (select 1 from stage_items s where s.item_code = i.item_code){used};")
-    lines += [after(quoted, present), "commit;", sql_file("assistant.sql"), sql_file("views.sql")]   # both safe to run again, so a load always brings the database up to the code
+    lines += [after(quoted, present), "commit;", sql_file("assistant.sql"), sql_file("views.sql"),
+              "do $$ begin perform plumb.forget_old_words(); end $$;"]   # both safe to run again, so a load always brings the database up to the code
     for table in TABLES:
         lines.append(f"select '{table}' as loaded, count(*) from plumb.{table} where shop = '{quoted}';")
 

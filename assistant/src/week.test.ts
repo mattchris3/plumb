@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { countWeek, whyRead, type Asked } from "./week.js";
 
 let id = 0;
-const row = (more: Partial<Asked> = {}): Asked => ({ id: ++id, day: "2026-12-28", role: "owner", need: "sales", result: "answered", reason: null, how: "typed", again: false, told: null, verdict: null, ...more });
+const row = (more: Partial<Asked> = {}): Asked => ({ id: ++id, day: "2026-12-28", role: "owner", need: "sales", result: "answered", reason: null, how: "typed", again: false, told: null, verdict: null, did: null, ...more });
 
 test("a question kept from staff or saved without a note does not lower the full answers", () => {
   const c = countWeek([row(), row({ result: "not_answered", reason: "not_allowed" }), row({ need: null, result: null, how: null }), row({ result: "partly", how: "next" })]);
@@ -15,6 +15,10 @@ test("an answer marked wrong is no full answer", () => assert.equal(countWeek([r
 test("decisions and corrections are counted apart from questions", () => {
   const c = countWeek([row({ told: "decision" }), row({ told: "correction", day: "2026-12-29" }), row()]);
   assert.deepEqual([c.questions, c.decisions, c.corrections, c.days], [1, 1, 1, 2]);
+});
+test("what the owner did after advice is counted, a skip is not", () => {
+  const c = countWeek([row({ did: "ordered" }), row({ did: "changed" }), row({ did: "changed" }), row({ did: "skipped" }), row()]);
+  assert.deepEqual([c.ordered, c.changed, c.not_ordered], [1, 2, 0]);
 });
 test("a day on which only staff asked is no day the owner came back", () => {
   const c = countWeek([row(), row({ role: "staff", day: "2026-12-29" })]);

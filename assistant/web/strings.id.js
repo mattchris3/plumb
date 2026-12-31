@@ -44,6 +44,8 @@ export const ID = {
     keep: "Simpan sebagai sesi", kept: "Tersimpan di Sesi", notKept: "Belum tersimpan, coba lagi",
     newChat: "Obrolan baru", copy: "Salin", copied: "Tersalin",
     hint: "Tekan Enter untuk mengirim, Shift dan Enter untuk baris baru. Plumb hanya membaca data Anda dan tidak pernah mengubahnya.",
+    saved: "Pertanyaan Anda disimpan, dan pengelola Plumb bisa membacanya untuk memperbaiki Plumb. Kata-katanya dihapus setelah 12 bulan.",
+    followup: { ask: (d, q) => `Pada ${d} Anda bertanya: "${q}" Apa yang Anda lakukan?`, name: "Apa yang Anda lakukan?", ordered: "Pesan sesuai saran Plumb", changed: "Pesan dengan jumlah lain", not_ordered: "Tidak pesan", skipped: "Lewati", thanks: "Terima kasih. Ini menunjukkan apakah sarannya tepat.", failed: "Ini tidak tersimpan. Mungkin sudah Anda jawab sebelumnya." },
     welcome: (name) => name ? `Selamat datang kembali, ${name}` : "Selamat datang kembali",
     briefing: {
       name: "Yang perlu diperhatikan hari ini",
@@ -494,7 +496,8 @@ export const ID = {
       reasons: { old_data: "Datanya belum sampai hari itu", locked: "Sengaja tidak dibuka", not_imported: "Plumb tidak menyimpan data ini", not_built: "Belum dibuat", unclear: "Plumb bertanya balik" },
       nothing: "Tidak ada yang perlu dibaca minggu ini.", more: (n) => `${n} lagi tidak ditampilkan.`,
       needs: "Yang mereka cari", needsAbout: "Satu pertanyaan dihitung sekali. Pilih yang sering muncul dan belum terjawab dengan baik.", need: "Tentang", asked: "Ditanyakan", noNeeds: "Belum ada pertanyaan yang dicatat minggu ini.",
-      decided: "Keputusan pemilik", said: "Kata-kata mereka", item: "Barang",
+      did: (c) => `Setelah saran pemesanan: ${c.ordered} pesan sesuai saran Plumb, ${c.changed} pesan dengan jumlah lain, ${c.not_ordered} tidak pesan.`,
+      gone: "Dihapus setelah 12 bulan", goneWhy: "Kata-kata pertanyaan ini dan jawabannya dihapus setelah 12 bulan. Hanya labelnya yang disimpan.", decided: "Keputusan pemilik", said: "Kata-kata mereka", item: "Barang",
     },
     review: "Jawaban untuk ditinjau", given: "Jawaban dari Plumb",
     reviewAbout: "Jawaban masuk ke sini kalau ditandai pemeriksaan otomatis atau ditandai salah oleh seseorang. Buka untuk membacanya, lalu tandai benar atau salah.",

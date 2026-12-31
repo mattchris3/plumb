@@ -45,6 +45,8 @@ export const EN = {
     keep: "Save as session", kept: "Saved in Sessions", notKept: "Not saved, try again",
     newChat: "New chat", copy: "Copy", copied: "Copied",
     hint: "Enter to send, Shift and Enter for a new line. Plumb reads your data and never changes it.",
+    saved: "Your questions are saved, and the people who run Plumb may read them to make it better. The words are deleted after 12 months.",
+    followup: { ask: (d, q) => `On ${d} you asked Plumb: "${q}" What did you do?`, name: "What did you do?", ordered: "Ordered what Plumb said", changed: "Ordered another amount", not_ordered: "Did not order", skipped: "Skip", thanks: "Thank you. It shows whether the advice was any good.", failed: "This was not saved. You may have answered it already." },
     welcome: (name) => name ? `Welcome back, ${name}` : "Welcome back",
     // The suggestions, on Ask Plumb and on their own page. ask: the question a box asks. head and detail: the list's
     // size and its first row in words. why: what it means for the shop. more: other questions worth asking about it.
@@ -514,7 +516,8 @@ export const EN = {
       reasons: { old_data: "The files stop too early", locked: "Kept out on purpose", not_imported: "Plumb does not hold this", not_built: "Not built yet", unclear: "Plumb asked back" },
       nothing: "Nothing to read this week.", more: (n) => `${n} more are not shown.`,
       needs: "What they came for", needsAbout: "One question counts once. Pick what comes up often and is answered badly.", need: "About", asked: "Asked", noNeeds: "No questions noted this week.",
-      decided: "What the owner decided", said: "In their words", item: "Item",
+      did: (c) => `After order advice: ${c.ordered} ordered what Plumb said, ${c.changed} ordered another amount, ${c.not_ordered} did not order.`,
+      gone: "Deleted after 12 months", goneWhy: "The words of this question and its answer were deleted after 12 months. Only the labels are kept.", decided: "What the owner decided", said: "In their words", item: "Item",
     },
     review: "Answers to review", given: "Answers Plumb gave",
     reviewAbout: "An answer waits here when a check flagged it or someone marked it wrong. Open one to read it and say right or wrong.",

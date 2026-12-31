@@ -23,7 +23,7 @@ interface AnswerRow {
 }
 
 const PRIVATE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "evals", "private");
-const WAITING = "eval_id is null and verdict is distinct from 'right' and (verdict = 'wrong' or cardinality(flags) > 0)";
+const WAITING = "eval_id is null and verdict is distinct from 'right' and (verdict = 'wrong' or cardinality(flags) > 0) and forgotten_at is null";
 
 async function show(pool: pg.Pool, shop: string, all: boolean) {
   const { rows: [t] } = await pool.query(
@@ -35,7 +35,7 @@ async function show(pool: pg.Pool, shop: string, all: boolean) {
     `select flag, count(*)::int as n from plumb.answers, unnest(flags) as flag where shop = $1 group by 1 order by 2 desc`, [shop]);
   const { rows } = await pool.query<AnswerRow>(
     `select id, at, actor, role, turn, question, answer, tool_calls, flags, untraced, verdict, note, eval_id, audit
-     from plumb.answers where shop = $1 ${all ? "" : `and ${WAITING}`} order by id`, [shop]);
+     from plumb.answers where shop = $1 and forgotten_at is null ${all ? "" : `and ${WAITING}`} order by id`, [shop]);
 
   console.log(`${shop}: ${t.answers} answers saved. The checks flagged ${t.flagged}, people marked ${t.wrong} wrong and ${t.right} right, ` +
               `${t.tests} became tests. ${t.waiting} waiting for a look.`);
@@ -65,7 +65,7 @@ async function show(pool: pg.Pool, shop: string, all: boolean) {
 async function makeTests(pool: pg.Pool, shop: string, ids: number[]) {
   const { rows } = await pool.query<AnswerRow>(
     `select id, at, actor, role, turn, question, answer, tool_calls, flags, untraced, verdict, note, eval_id, audit
-     from plumb.answers where shop = $1 and id = any($2::bigint[]) order by id`, [shop, ids]);
+     from plumb.answers where shop = $1 and id = any($2::bigint[]) and forgotten_at is null order by id`, [shop, ids]);
   const file = join(PRIVATE, `${shop.replace(/\s+/g, "-")}.yaml`);
   mkdirSync(PRIVATE, { recursive: true });
   if (!existsSync(file)) {

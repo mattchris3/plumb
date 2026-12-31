@@ -493,6 +493,18 @@ function askView(page, talk, top) {
       : Array.from({ length: BOXES }, () => el("div", { class: "waiting", "aria-hidden": "true" }))),
     first && whyFirst(first, () => { briefing = null; first = null; talk.redraw(); }),
     briefing ? el("a", { class: "seeAll", href: "#suggestions" }, B.seeAll(briefing.length)) : null);
+  // One tap about earlier order advice. The server decides whether there is anything to ask today.
+  const F = S.ask.followup, followup = page && !top ? el("div", { class: "followup", role: "group", "aria-label": F.name, hidden: true }) : null, followupBox = () => followup;
+  if (followup) api("/api/followup").then(({ ask: f }) => {
+    if (!f) return;
+    followup.replaceChildren(el("p", {}, F.ask(day(f.day), f.question.length > 120 ? f.question.slice(0, 117) + "..." : f.question)),
+      el("div", { class: "chips" }, ["ordered", "changed", "not_ordered", "skipped"].map((did) => el("button", { type: "button", class: did === "skipped" ? "extra" : null, on: { click: async () => {
+        for (const b of followup.querySelectorAll("button")) b.disabled = true;
+        try { await api("/api/followup", { id: f.id, did }); } catch { followup.replaceChildren(el("p", {}, F.failed)); return; }
+        if (did === "skipped") followup.hidden = true; else followup.replaceChildren(el("p", {}, F.thanks));
+      } } }, F[did]))));
+    followup.hidden = false;
+  }).catch(() => { /* nothing to ask is no problem */ });
   let loading = false;
   const loadBriefing = () => { loading = true; suggestions().then((lines) => { briefing = lines; first = lines.first; }).catch(() => { briefing = []; })
     .finally(() => { loading = false; if (!talk.exchanges.length) talk.redraw(); }); };
@@ -519,7 +531,7 @@ function askView(page, talk, top) {
     keep.textContent = talk.kept ? S.ask.kept : S.ask.keep;
     if (empty && !briefing && !loading) loadBriefing();
     messages.replaceChildren(...(empty && page
-      ? [el("div", { class: "greeting" }, [bob(false), el("h2", {}, S.ask.welcome(shop?.actor ? shop.actor.charAt(0).toUpperCase() + shop.actor.slice(1) : "")), brief(), examples()].filter(Boolean))]
+      ? [el("div", { class: "greeting" }, [bob(false), el("h2", {}, S.ask.welcome(shop?.actor ? shop.actor.charAt(0).toUpperCase() + shop.actor.slice(1) : "")), followupBox(), brief(), examples()].filter(Boolean))]
       : [empty ? el("div", { class: "msgBot" }, S.ask.hello) : "", empty ? examples() : "",
         ...talk.exchanges.flatMap((x) => [el("div", { class: "msgUser" + fresh(x, "asked") }, x.question),
           x.text === null ? thinking() : el("div", { class: "msgBot" + (x.failed ? " failed" : "") + fresh(x, "answered") }, prose(x.text)),
@@ -534,7 +546,7 @@ function askView(page, talk, top) {
     messages.scrollTop = empty ? 0 : messages.scrollHeight;
   };
   const form = el("form", { class: "inputArea", on: { submit: (e) => { e.preventDefault(); send(); } } },
-    el("div", { class: "composer" }, input, button), page ? el("p", { class: "hintLine" }, S.ask.hint) : null);
+    el("div", { class: "composer" }, input, button), page ? el("p", { class: "hintLine" }, S.ask.hint) : null, page ? el("p", { class: "savedLine" }, S.ask.saved) : null);
   talk.redraw();
   setTimeout(() => input.focus());
   return [page ? (top ?? el("div", { class: "askTop" }, keep, again)) : null, messages, form].filter(Boolean);
@@ -568,11 +580,11 @@ function suggestionsTab(chosen) {
   const G = S.suggestions, B = S.ask.briefing;
   const main = el("section", { class: "detail" }, el("p", { class: "quiet" }, "…"));
   const side = el("aside", { class: "suggestList", "aria-label": G.all });
-  const box = el("div", { class: "suggestTab" + (chosen ? " opened" : "") }, main, side);
+  const box = el("div", { class: "suggestTab" + (chosen ? " chosen" : "") }, main, side);
   const put = (q) => { if (talk.busy) return; newChat(); location.hash = "#ask"; ask(q, talk, "suggestion"); };   // starts a new chat; the one before is only kept if it was saved as a session
   suggestions().then((all) => {
     const at = all.find((l) => l.list === chosen) ?? all[0];
-    if (!at) { main.replaceChildren(el("p", { class: "empty" }, G.none)); side.remove(); box.classList.add("opened"); return; }
+    if (!at) { main.replaceChildren(el("p", { class: "empty" }, G.none)); side.remove(); box.classList.add("chosen"); return; }
     side.replaceChildren(el("h2", {}, G.count(all.length)), all.first ? whyFirst(all.first, () => { const again = suggestionsTab(chosen); box.replaceWith(...again); }) : "", ...all.map((l) => el("a", { href: `#suggestions/${l.list}`, "aria-current": l === at ? "page" : null },
       el("b", {}, suggestionHead(l)), el("span", {}, suggestionDetail(l)))));
     const about = B[at.list];
@@ -584,7 +596,7 @@ function suggestionsTab(chosen) {
       el("div", { class: "chips" }, [about.ask, ...about.more(at.first ?? {})].map((q) => el("button", { type: "button", on: { click: () => put(q) } }, q))),
       ...(LISTS[at.list] ? [el("h3", {}, G.items), ...[listPage(at.list)].flat()] : []),
       el("div", { class: "source" }, freshness())].filter(Boolean));
-  }).catch((error) => { main.replaceChildren(el("p", { class: "act" }, error.message)); box.classList.add("opened"); });
+  }).catch((error) => { main.replaceChildren(el("p", { class: "act" }, error.message)); box.classList.add("chosen"); });
   return [box];
 }
 
@@ -594,7 +606,7 @@ function sessionsTab(chosen) {
   const H = S.sessions;
   const main = el("section", { class: "askPage" }, el("p", { class: "quiet" }, "…"));
   const rows = el("div", { class: "rows" }), heading = el("h2", {}, "…");
-  const box = el("div", { class: "suggestTab sessionTab" + (chosen ? " opened" : "") });
+  const box = el("div", { class: "suggestTab sessionTab" + (chosen ? " chosen" : "") });
   const back = () => el("a", { class: "fullPage back", href: "#sessions" }, H.title);
   const say = (text, cls) => main.replaceChildren(back(), el("p", { class: cls }, text));
 
@@ -605,7 +617,7 @@ function sessionsTab(chosen) {
       opened = Object.assign(newTalk(), { conversation: saved.id, kept: true, exchanges: saved.exchanges.map((x) => ({ ...x, asked: true, answered: true })) });
     }
     if (!main.isConnected) return;
-    const sure = el("button", { class: "newChat", type: "button", title: H.removeNote, on: { click: async () => {
+    const sure = el("button", { class: "newChat danger", type: "button", title: H.removeNote, on: { click: async () => {
       if (opened.busy) return;
       try {
         await api("/api/sessions", { id, keep: false });
@@ -624,9 +636,9 @@ function sessionsTab(chosen) {
       rows.replaceChildren(...found.map((r) => el("a", { href: `#sessions/${r.id}`, "aria-current": r.id === at ? "page" : null },
         el("b", {}, r.title), el("span", {}, [stamp(r.last_at), H.questions(r.questions), shop?.role === "owner" ? r.actor : null].filter(Boolean).join(" · ")))));
       if (!first) return;
-      if (!at) { say(H.none, "empty"); side.remove(); box.classList.add("opened"); return; }
+      if (!at) { say(H.none, "empty"); side.remove(); box.classList.add("chosen"); return; }
       await open(at).catch((error) => say(error.message, "act"));
-    } catch (error) { say(error.message, "act"); if (first) { side.remove(); box.classList.add("opened"); } }
+    } catch (error) { say(error.message, "act"); if (first) { side.remove(); box.classList.add("chosen"); } }
   }
   let timer;
   const search = el("input", { type: "text", "aria-label": H.search, placeholder: H.search, autocomplete: "off", maxlength: "100",
@@ -695,11 +707,12 @@ function accuracyPage(which = "", asked = "") {
     };
     const close = el("button", { class: "close", type: "button", "aria-label": S.item.close, on: { click: closeItem } }, "×");
     if (modal.hidden) cameFrom = document.activeElement;
-    modal.replaceChildren(el("div", { class: "window suggestion", role: "complementary", "aria-label": r.question },
-      el("header", {}, el("div", {}, el("h2", {}, r.question),
+    modal.replaceChildren(el("div", { class: "window suggestion", role: "complementary", "aria-label": r.question || A.week.gone },
+      el("header", {}, el("div", {}, el("h2", {}, r.question || A.week.gone),
         el("div", { class: "quiet", style: "margin-top:4px" }, [time(r.at), `${r.actor} (${S.top.roles[r.role] ?? r.role})`, r.turn > 1 ? P.followUp(r.turn) : null].filter(Boolean).join(" · "))), close),
       el("div", { class: "body" },
         el("p", {}, state(r)),
+        ...(!r.question ? [el("p", { class: "quiet" }, A.week.goneWhy)] : [      // its words were deleted, so there is nothing to judge
         el("div", { class: "kpiLabel" }, P.answer), el("p", { class: "answerText" }, r.answer),
         el("div", { class: "kpiLabel" }, P.tools),
         r.tool_calls?.length ? el("ul", { class: "plainList" }, r.tool_calls.map((c) => el("li", {}, c.tool, " ", el("span", { class: "quiet" }, JSON.stringify(c.input)),
@@ -711,8 +724,8 @@ function accuracyPage(which = "", asked = "") {
         r.note ? [el("div", { class: "kpiLabel" }, P.note), el("p", {}, r.note)] : null,
         note,
         el("div", { class: "cardActions" },
-          el("button", { class: "btn primary", type: "button", on: { click: mark("right") } }, P.right),
-          el("button", { class: "btn", type: "button", on: { click: mark("wrong") } }, P.wrong))),
+          el("button", { class: "btn", type: "button", on: { click: mark("right") } }, P.right),
+          el("button", { class: "btn", type: "button", on: { click: mark("wrong") } }, P.wrong))])),
       el("footer", {}, A.footer)));
     modal.hidden = false;
     document.body.classList.add("itemOpen");
@@ -796,14 +809,15 @@ function accuracyPage(which = "", asked = "") {
         kpi(K.told, number(c.decisions + c.corrections), K.toldNote(c.decisions, c.corrections))),
       c.first ? el("p", { class: "weekFirst" }, K.first(need(c.first), c.needs.find((n) => n.need === c.first))) : null,
       section(K.read, K.readAbout, w.read.length ? table([
-        { head: A.cols.question, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, there(r.at))] },
+        { head: A.cols.question, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question || K.gone), el("span", { class: "under" }, there(r.at))] },
         { head: A.cols.why, cls: "wrap", cell: (r) => [K.whys[r.why], ["not_answered", "partly"].includes(r.why) && (K.reasons[r.reason] || r.missing)
           ? el("span", { class: "under" }, [K.reasons[r.reason], r.missing].filter(Boolean).join(": ")) : null] },
         { head: A.cols.state, cell: state }], w.read, { open: (r, row) => openAnswer(r, row, there) }) : el("p", { class: "empty" }, K.nothing), w.more ? el("p", { class: "quiet" }, K.more(w.more)) : null),
       section(K.needs, K.needsAbout, c.needs.length ? table([{ head: K.need, cell: (n) => need(n.need) }, { head: K.asked, n: true, cell: (n) => number(n.asked) },
         { head: K.full, n: true, cell: (n) => n.counted ? A.of(n.full, n.counted) : "–" }], c.needs) : el("p", { class: "empty" }, K.noNeeds)),
-      w.decided.length ? section(K.decided, null, table([{ head: K.said, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question), el("span", { class: "under" }, there(r.at))] },
-        { head: K.item, cell: (r) => r.told_item ?? "" }], w.decided, { open: (r, row) => openAnswer(r, row, there) }), w.more_decided ? el("p", { class: "quiet" }, K.more(w.more_decided)) : null) : null].filter(Boolean);
+      w.decided.length ? section(K.decided, null, table([{ head: K.said, cls: "wrap", cell: (r) => [el("span", { class: "nm" }, r.question || K.gone), el("span", { class: "under" }, there(r.at))] },
+        { head: K.item, cell: (r) => r.told_item ?? "" }], w.decided, { open: (r, row) => openAnswer(r, row, there) }), w.more_decided ? el("p", { class: "quiet" }, K.more(w.more_decided)) : null) : null,
+      c.ordered + c.changed + c.not_ordered ? el("p", {}, K.did(c)) : null].filter(Boolean);
   }
 
   async function load() {
@@ -817,13 +831,17 @@ function accuracyPage(which = "", asked = "") {
       const open = Object.fromEntries([...undecided.map((c) => [`change ${c.id}`, c.word ? W.word(c.word.word, S.learn.means[c.word.means]) : (c.line ?? c.was ?? c.id).replace(/^- /, "")]),
         ...again.map((m) => [`miss ${m.key}`, A.misses.kinds[m.kind]]), ...unread.map((r) => [`answer ${r.id}`, r.question])]);
       const { total, left, finished } = todoRound(open, (id) => failed && /^(change|miss) /.test(id), listed);
-      if (listed) return body.replaceChildren(...[
+      if (listed) {
+        body.replaceChildren(...[
         el("a", { class: "fullPage back", href: "#accuracy" }, A.backHere), el("h2", { class: "todoTitle" }, S.todo.title), howFar(total - left, total, S.todo.done(total - left, total)),
         left || failed ? null : el("p", { class: "todoEnd" }, total ? S.todo.allDone : S.todo.nothing),
         failed ? section(W.title, null, el("p", {}, failed)) : undecided.length ? section(W.title, W.about, ...undecided.map(changeCard)) : null,
         again.length ? section(A.misses.title, A.misses.about, ...again.map(missCard)) : null,
         unread.length ? section(A.review, A.reviewAbout, answers(unread)) : null,
         finished.length ? section(S.todo.finished, null, el("ul", { class: "todoDone" }, finished.map((words) => el("li", {}, words)))) : null].filter(Boolean));
+        [...body.querySelectorAll(".change .primary")].slice(1).forEach((b) => b.classList.remove("primary"));      // one main step on a page
+        return;
+      }
       const t = d.totals, run = d.runs.find((r) => !r.partial) ?? d.runs[0];
       body.replaceChildren(
         ...[suggestionBox(S.todo.waits(left), total - left, total, () => { location.hash = "#accuracy/suggestions"; })].filter(Boolean),
@@ -1189,7 +1207,7 @@ function learnedPage() {
       el("ul", { class: "wordList" }, known.map((w) => el("li", {}, el("span", {}, `"${w.said}" `, el("span", { class: "quiet" }, W.means), " ", el("a", { href: `#item/${encodeURIComponent(w.item)}` }, w.item_name)),
         !w.holds ? el("p", { class: "quiet" }, w.name_now ? W.renamedTo(w.name_now) : W.goneItem) : "",
         mayChange && !w.holds && w.name_now ? el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words", { said: w.said, item: w.item }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.stillRight) : "",
-        mayChange ? el("button", { type: "button", class: "link", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words/forget", { id: w.id }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.forget) : ""))))] : []));
+        mayChange ? el("button", { type: "button", class: "link danger", on: { click: async (e) => { e.target.disabled = true; try { await api("/api/words/forget", { id: w.id }); } catch (error) { e.target.textContent = error.message; return; } loadWords(); } } }, W.forget) : ""))))] : []));
   };
   loadWords();
   // What this person keeps asking about, which decides what stands first in their suggestions, and what they put back.
@@ -1246,11 +1264,13 @@ function filesPage() {
       body.replaceChildren(el("p", { class: "act" }, error.message));
     }
   }
-  load();
+  const counted = load();
   // Removing: owner only. The button opens a box that asks for the file's name before anything goes.
   const manage = el("div", { class: "manage" });
   const offer = () => manage.replaceChildren(el("button", { class: "replay danger", type: "button", on: { click: ask } }, F.remove));
   function ask() {
+    const what = el("p", {}, "…");
+    counted.then(() => { if (count.textContent) what.textContent = F.removeWhat(count.textContent, L.sections[section]); });      // how many lines is only known once the list is here
     const typed = el("input", { type: "text", "aria-label": F.typeName, placeholder: file, autocomplete: "off" });
     const problem = el("span", { class: "act" });
     const go = el("button", { class: "replay danger", type: "button", disabled: true, on: { click: async () => {
@@ -1260,7 +1280,7 @@ function filesPage() {
     } } }, F.removeNow);
     typed.addEventListener("input", () => { go.disabled = typed.value.trim() !== file; });
     manage.replaceChildren(el("div", { class: "confirm", role: "group", "aria-label": F.remove },
-      el("b", {}, F.removeTitle(file)), el("p", {}, F.removeWhat(count.textContent, L.sections[section])), el("p", {}, F.typeName),
+      el("b", {}, F.removeTitle(file)), what, el("p", {}, F.typeName),
       el("div", { class: "row" }, typed, go, el("button", { class: "replay", type: "button", on: { click: offer } }, F.cancel)), problem));
     typed.focus();
   }
@@ -1387,7 +1407,7 @@ function roomsPage() {
     drawSuggestion(r, [
       r.suggested_value === null ? null : act(I.accept, "primary", () => then("accept"), "A"),
       act(r.suggested_value === null ? R.seen : I.ignore, "", () => then("ignore"), "I"),
-      open.length > 1 ? act(R.next, "ghost", () => openOne(open[(at + 1) % open.length], rows), "S") : null], R.place(at + 1, open.length));
+      open.length > 1 ? act(R.next, "", () => openOne(open[(at + 1) % open.length], rows), "S") : null], R.place(at + 1, open.length));
   }
 
   function drawRoom(rows) {
@@ -1588,7 +1608,7 @@ function dropZone(words, kinds, choose, pick, take) {
   const zone = el("div", { class: "drop", on: {
     dragover: (e) => { e.preventDefault(); zone.classList.add("over"); }, dragleave: () => zone.classList.remove("over"),
     drop: (e) => { e.preventDefault(); zone.classList.remove("over"); take(e.dataTransfer); } } },
-    el("div", {}, words, " ", el("button", { class: "link", type: "button", on: { click: pick } }, choose)), el("div", { class: "quiet" }, kinds));
+    el("div", {}, words), el("button", { class: "btn", type: "button", on: { click: pick } }, choose), el("div", { class: "quiet" }, kinds));
   return zone;
 }
 
@@ -1660,7 +1680,7 @@ function learnPage(state, done, back) {
     }
     const names = a.columns.map((c) => c.name);
     return el("section", { class: "aiOffer" }, el("h4", {}, T.ai.title(a.unknown.length)), el("p", {}, a.unknown.flatMap((n, i) => [i ? ", " : "", el("b", {}, n)])), el("p", {}, T.ai.how),
-      el("div", { class: "actions" }, el("button", { class: "primary", type: "button", disabled: state.busy, on: { click: () => askAi(r) } }, state.asking === r.key ? T.ai.asking : T.ai.ask)),
+      el("div", { class: "actions" }, el("button", { class: "btn", type: "button", disabled: state.busy, on: { click: () => askAi(r) } }, state.asking === r.key ? T.ai.asking : T.ai.ask)),
       el("details", { open: state.seeOpen, on: { toggle: (e) => { state.seeOpen = e.target.open; } } }, el("summary", {}, T.ai.sees), el("p", {}, T.ai.seesWhy),
         el("div", { class: "sees" }, el("table", {}, el("thead", {}, el("tr", {}, names.map((n) => el("th", { class: a.unknown.includes(n) ? "open" : null }, n)))),
           el("tbody", {}, a.rows.map((row) => el("tr", {}, names.map((n) => el("td", { class: a.unknown.includes(n) ? "open" : null }, row[n] ?? "")))))),
@@ -1876,7 +1896,7 @@ function importPage(flow, now = single) {
     const skip = flow && el("button", { class: now.done ? "primary" : "link", type: "button", on: { click: flow.next } }, now.done ? flow.nextWords : flow.skipWords);
     kids.push(problem, el("div", { class: "actions" },
       now.done ? (flow ? skip : [el("a", { class: "primary", href: "#analytics/lines" }, M.see), el("button", { class: "link", type: "button", on: { click: () => { now.done = now.checked = null; draw(); } } }, M.again)])
-        : now.sorted && !now.checked && !now.asks && !now.failed ? el("button", { class: "primary", type: "button", on: { click: startAgain } }, M.other)
+        : now.sorted && !now.checked && !now.asks && !now.failed ? el("button", { class: "btn", type: "button", on: { click: startAgain } }, M.other)
         : now.checked ? [now.checked.changes.stops.length ? null : el("button", { class: "primary", type: "button", on: { click: go } }, now.checked.changes.suppliers || now.checked.changes.days.some((d) => d.inside > now.checked.parts.find((p) => p.part === d.part).inFile.rows) ? M.needs.goAnyway : M.go), skip || el("button", { class: "link", type: "button", on: { click: startAgain } }, M.other)]
         : flow ? [el("button", { class: "primary", type: "button", on: { click: check } }, S.folder.retry), skip]
         : el("button", { class: "primary", type: "button", disabled: !now.files.length, on: { click: check } }, M.check)));
@@ -2011,7 +2031,7 @@ function picturesPage(flow, pics = album) {
       kids.push(problem);
       if (flow) kids.push(el("div", { class: "actions" }, pics.done ? "" : el("button", { class: "primary", type: "button", on: { click: check } }, S.folder.retry),
         el("button", { class: pics.done ? "primary" : "link", type: "button", on: { click: flow.next } }, pics.done ? flow.nextWords : flow.skipWords)));
-      else if (pics.sorted && !pics.failed) kids.push(el("div", { class: "actions" }, el("button", { class: "primary", type: "button", on: { click: startAgain } }, M.other)));
+      else if (pics.sorted && !pics.failed) kids.push(el("div", { class: "actions" }, el("button", { class: "btn", type: "button", on: { click: startAgain } }, M.other)));
       else if (pics.files.length) kids.push(el("div", { class: "actions" }, el("button", { class: "primary", type: "button", on: { click: check } }, P.check)));
       const saved = el("div", { class: "savedPhotos" });
       kids.push(saved);
@@ -2132,7 +2152,7 @@ function folderPage() {
       captured(s, bulk.have?.have),
       tabs(F.tabs, F.hint, size, bulk.tab, (k) => { bulk.tab = k; draw(); }),
       size[bulk.tab] ? el("div", { class: "sorted" }, s.files.filter((f) => f.pile === bulk.tab).map(row)) : el("p", { class: "empty" }, F.none[bulk.tab]),
-      problem, el("div", { class: "actions" }, el("button", { class: "primary", type: "button", disabled: !keep, on: { click: use } }, F.go(keep)),
+      problem, el("div", { class: "actions" }, el("button", { class: s.learn ? "btn" : "primary", type: "button", disabled: !keep, on: { click: use } }, F.go(keep)),
         el("button", { class: "link", type: "button", on: { click: () => { bulk.stage = ""; draw(); } } }, F.again)));
   }
   bulk.draw = draw;
