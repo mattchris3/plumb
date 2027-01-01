@@ -896,3 +896,68 @@ button.link:disabled { color: var(--gray-500); cursor: default; }
 .suggestTab .who { gap: 10px; }
 .suggestTab .tile { width: 34px; height: 34px; padding: 3px; border-radius: 10px; font-size: 15px; }
 @media (max-width: 1100px) { .scroll :is(th, td) { padding-left: 10px; padding-right: 10px; } .scroll td.wrap { min-width: 170px; } }
+
+/* The Items page (agreed 31 December 2026): how long the stock lasts as a bar, a bubble that opens where it stands, and tiles. */
+.leftBar { display: grid; gap: 4px; min-width: 130px; }
+.leftBar .track { height: 10px; border-radius: 5px; background: rgba(var(--lift), 0.1); overflow: hidden; color: var(--gray-500); }
+.leftBar .track.urgent { color: var(--urgent); } .leftBar .track.warning { color: var(--warning); } .leftBar .track.positive { color: var(--positive); }
+.leftBar i { display: block; height: 100%; border-radius: 5px; background: currentColor; }
+.scroll td.left { width: 30%; }
+.scroll tr.open[aria-expanded="true"] { transform: none; }
+.scroll tr.open[aria-expanded="true"] td { background: var(--bubble-over); }
+.scroll tr.open[aria-expanded="true"] td:first-child { border-radius: 18px 0 0 0; }
+.scroll tr.open[aria-expanded="true"] td:last-child { border-radius: 0 18px 0 0; }
+.scroll tr.unfolded td, .scroll tr.unfolded td:first-child:last-child { position: relative; top: -8px; padding: 4px 16px 16px 78px; border-radius: 0 0 18px 18px; background: var(--bubble-over); }
+.moreIn { display: flex; flex-wrap: wrap; gap: 14px 32px; align-items: flex-end; animation: openHere 0.25s var(--ease) both; }
+.moreIn > div { color: var(--white); }
+.moreIn .under { margin: 0 0 2px; }
+.moreDo { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+@keyframes openHere { from { opacity: 0; transform: translateY(-6px); } }
+.bar .figurePick { display: flex; margin: 0; }
+.bar .figurePick + .quiet { flex: 1; }
+.tileGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 14px; padding-top: 4px; }
+.itemCard { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 4px; padding: 10px 10px 14px; border: 0; border-radius: 22px; background: var(--c); color: #141416; font: inherit; font-size: 13px; text-align: left; transition: transform 0.15s var(--ease); }
+.itemCard:hover { transform: translateY(-4px) rotate(-0.6deg); }
+.itemCard:active { transform: scale(0.97); }
+.itemCard > span { padding: 0 6px; }
+.itemCard > .tile, .roundCard > .tile { width: 100%; height: 116px; margin-bottom: 6px; padding: 0; border-radius: 14px; background: #fff; font-size: 34px; }
+.itemCard > .tile img, .roundCard > .tile img { border-radius: 0; }
+.itemCard .nm { font-size: 15px; font-weight: 600; line-height: 1.3; }
+.itemCard .badge { margin: auto 0 0; padding: 6px 12px; border-radius: 12px; background: #141416; color: #fff; }
+.itemCard .badge.urgent::before { background: #fb7185; } .itemCard .badge.warning::before { background: #fbbf24; } .itemCard .badge.positive::before { background: #34d399; }
+.itemCard .nm + span { margin-top: 2px; }
+.itemCard > span:nth-last-child(2) { margin-bottom: 8px; }
+
+/* The order round: one card at a time over the page. */
+.round { width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); margin: auto; padding: 22px; border: 0; border-radius: 26px; background: var(--gray-950); color: var(--white); overflow-y: auto; }
+.round::backdrop { background: var(--cover); }
+.round[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.round header { display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
+.round .howFar { margin: 0; }
+.round .howFar .track { height: 10px; border-radius: 5px; }
+.round h2 { overflow-wrap: anywhere; outline: none; font-family: var(--display); font-size: 24px; line-height: 1.2; font-weight: 700; }
+.roundCard { padding: 14px; border-radius: 22px; background: var(--c); color: #141416; font-size: 15px; }
+.roundCard.dealt { animation: dealt 0.3s var(--ease) both; }
+@keyframes dealt { from { opacity: 0; transform: translateX(60px) rotate(4deg); } }
+.roundCard > .tile { height: 170px; margin-bottom: 14px; font-size: 44px; }
+.roundCard p { margin: 6px 0 0; }
+.roundCard .buy { font-family: var(--display); font-size: 32px; font-weight: 800; line-height: 1.15; margin-top: 12px; }
+.roundTwo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.roundTwo .btn { min-height: 52px; }
+.round button.link { justify-self: start; }
+.round .row { display: flex; gap: 20px; }
+.roundList { display: grid; gap: 8px; list-style: none; }
+.roundList li { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 14px; background: var(--bubble-over); }
+.roundList .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.roundList .tile { width: 34px; height: 34px; padding: 3px; border-radius: 10px; font-size: 15px; }
+.roundList .close { width: 36px; height: 36px; border: 0; border-radius: 10px; background: none; color: var(--gray-400); font-size: 20px; line-height: 1; }
+.round textarea { width: 100%; min-height: 160px; padding: 12px; border: 1px solid var(--gray-500); border-radius: 12px; background: var(--gray-900); color: var(--white); font: inherit; }
+.round .quiet { margin: 0; color: var(--gray-400); }
+@media (max-width: 600px) {
+  .tileGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .scroll:not(.listView .scroll) td.left { width: auto; }
+  .scroll:not(.listView .scroll) tr.open[aria-expanded="true"] { margin-bottom: 0; border-radius: 18px 18px 0 0; background: var(--bubble-over); }
+  .scroll:not(.listView .scroll) tr.unfolded { display: block; padding: 4px 14px 14px; border-radius: 0 0 18px 18px; background: var(--bubble-over); }
+  .scroll:not(.listView .scroll) tr.unfolded td { display: block; position: static; padding: 0; background: none; }
+  .moreDo { margin-left: 0; }
+}

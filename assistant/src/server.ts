@@ -236,14 +236,15 @@ async function readItem(code: string) {
     [session.shop, session.actor, session.role, "item_details", JSON.stringify({ item: code }), true, item ? 1 : 0]);
   if (!item) throw new Refused(404, "No such item on the stock list.");
   const owner = session.role === "owner";
-  const [trend, sold, price, buying] = await Promise.all([
+  const [advice, trend, sold, price, buying] = await Promise.all([
+    one("select advice, suggested_order, at_least from plumb.v_order_advice where shop = $1 and item = $2"),
     one("select sold_window_before, change from plumb.v_trend where shop = $1 and item = $2"),
     one("select times_sold_in_window, sold_since_start, times_sold_since_start from plumb.v_top_sellers where shop = $1 and item = $2"),
     one("select selling_price, price_basis from plumb.v_price_list where shop = $1 and item = $2"),
     owner ? one(`select times_bought, bought, first_purchase, last_purchase, days_since_last_purchase, days_between_purchases,
                         last_supplier, suppliers from plumb.v_reorder_history where shop = $1 and item = $2`) : null,
   ]);
-  return { item, trend, sold, price, buying, canSeeBuying: owner };
+  return { item, advice, trend, sold, price, buying, canSeeBuying: owner };
 }
 
 /** The groups a list splits into, such as its categories, with how many rows each holds. Logged like a list. */

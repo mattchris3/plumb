@@ -62,8 +62,8 @@ function table(columns, rows, extra = {}) {
   return el("div", { class: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, columns.map((c) => el("th", { class: c.n ? "n" : null, scope: "col" }, c.head)))),
     el("tbody", {}, rows.map((r) => {
-      const tr = el("tr", extra.open ? { class: "open", tabindex: "0", on: {
-        click: () => extra.open(r, tr), keydown: (e) => { if (e.key === "Enter") extra.open(r, tr); } } } : {},
+      const tr = el("tr", extra.open ? { class: "open", tabindex: "0", "aria-expanded": extra.here ? "false" : null, on: {
+        click: () => extra.open(r, tr), keydown: (e) => { if (e.key !== "Enter" && e.key !== " " || e.repeat) return; e.preventDefault(); extra.open(r, tr); } } } : {},
         columns.map((c) => el("td", { class: c.cls ?? (c.n ? "n" : null), "data-head": typeof c.head === "string" ? c.head : null }, c.cell(r))));
       return tr;
     }))));
@@ -970,6 +970,115 @@ const LISTS = {
     { head: C.state, cell: (r) => r.latest ? badge(L.current, "positive") : badge(L.replaced) }] },
 };
 
+// ---------------------------------------------------------------- The Items page: bubbles, tiles, and an item that opens in place
+
+const nearlyOut = (r) => Number(r.in_stock) <= 0 ? L.left.none : r.days_of_stock_left === null ? L.left.still : r.days_of_stock_left < 1 ? L.left.today : L.left.days(number(r.days_of_stock_left));
+/** How long the stock lasts, as a bar in the colour of the status. A full bar is 90 days or more. */
+const leftBar = (r) => { const d = Number(r.in_stock) <= 0 ? 0 : r.days_of_stock_left ?? 0, tone = TONES[r.status] ?? "";
+  return el("div", { class: "leftBar" }, el("div", { class: `track ${tone}`, "aria-hidden": "true" }, el("i", { style: `width:${d > 0 ? Math.max(3, Math.min(100, d / 90 * 100)) : 0}%` })), el("span", { class: "under" }, nearlyOut(r))); };
+const bubbleCols = [{ head: C.item, cls: "wrap", cell: itemCell }, { head: C.stock, n: true, cell: (r) => el("b", { class: "nm" }, qty(r.in_stock, r.unit)) }, { head: C.days, cls: "left", cell: leftBar }, { head: C.status, cell: (r) => badge(r.status) }];
+const askFresh = (question) => { if (talk.busy) return; newChat(); location.hash = "#ask"; ask(question); };
+
+/** Pressing a bubble opens it where it stands. One is open at a time; pressing it again closes it. */
+function openHere(r, tr) {
+  const wasOpen = tr.getAttribute("aria-expanded") === "true", all = tr.parentNode;
+  for (const other of all.querySelectorAll('[aria-expanded="true"]')) { other.setAttribute("aria-expanded", "false"); other.nextElementSibling.remove(); }
+  if (wasOpen) return;
+  const O = L.opened, fact = (k, v) => el("div", {}, el("span", { class: "under" }, k), v);
+  const suggests = el("span", {}, "…");
+  api(`/api/item?code=${encodeURIComponent(r.item)}`).then(({ advice: a }) => {
+    if (!a) return suggests.parentNode.remove();
+    suggests.textContent = a.advice !== "order" ? (r.last_sale ? O[a.advice] : O.never) : a.suggested_order === null ? L.round.noFigure : O.order(a.at_least ? L.atLeast(qty(a.suggested_order, r.unit)) : qty(a.suggested_order, r.unit));
+  }).catch(() => { suggests.textContent = S.failed; });
+  tr.setAttribute("aria-expanded", "true");
+  tr.after(el("tr", { class: "unfolded" }, el("td", { colspan: String(tr.cells.length) }, el("div", { class: "moreIn" },
+    fact(C.speed, r.selling_speed), fact(C.lastSale, r.last_sale ? day(r.last_sale) : S.analytics.never), fact(O.suggests, suggests),
+    el("div", { class: "moreDo" }, el("button", { class: "btn", type: "button", on: { click: () => askFresh(O.question(r.item_name)) } }, O.ask),
+      el("button", { class: "btn", type: "button", on: { click: () => openItem(r, tr) } }, O.more))))));
+}
+/** The items as a grid of cards in their category's colour. A card opens the panel beside the page, so the grid stays. */
+const tileGrid = (rows) => el("div", { class: "tileGrid" }, rows.map((r) => {
+  const card = el("button", { class: "itemCard", type: "button", style: `--c:${colourOf(r.category)}`, on: { click: () => openItem(r, card) } }, tile(r),
+    el("span", { class: "nm" }, r.item_name), el("span", {}, L.inStock(qty(r.in_stock, r.unit))), el("span", {}, nearlyOut(r)), badge(r.status));
+  return card; }));
+const readView = () => { try { return localStorage.getItem("plumb-view") === "tiles" ? "tiles" : "bubbles"; } catch { return "bubbles"; } };
+
+// ---------------------------------------------------------------- The order round: what to order, one card at a time
+
+// What the person decided stays in this browser, for this shop and these stock figures. Quantities are never kept: they come from the server each time.
+const ROUND = () => `plumb-round-${shop?.shop ?? ""}`;
+let roundHere = null;      // for a browser that keeps nothing: used only once writing has failed
+function readRound() {
+  let kept = roundHere;
+  if (!kept) try { kept = JSON.parse(localStorage.getItem(ROUND())); } catch { /* damaged or closed off */ }
+  return { stock: shop?.overview?.data_date, said: kept?.stock === shop?.overview?.data_date && Array.isArray(kept?.said) ? kept.said.filter((x) => Array.isArray(x) && typeof x[0] === "string") : [] };
+}
+const writeRound = (kept) => { try { localStorage.setItem(ROUND(), JSON.stringify(kept)); roundHere = null; } catch { roundHere = kept; /* until the page is closed */ } };
+async function allToOrder() {
+  const page = (n) => api(`/api/data?list=to_order&page=${n}&q=`), first = await page(1);
+  return [first, ...await Promise.all(Array.from({ length: first.pages - 1 }, (_, i) => page(i + 2)))].flatMap((d) => d.rows);
+}
+/** The box above the items. Nothing to order, no box. */
+function roundBox() {
+  const R = L.round, place = el("div", { class: "roundPlace" });
+  const draw = async (back) => {
+    const rows = await allToOrder(), said = new Map(readRound().said), done = rows.filter((r) => said.has(r.item)).length, mine = rows.filter((r) => said.get(r.item) === "yes").length;
+    place.replaceChildren(rows.length ? el("button", { class: "suggestionBox", type: "button", on: { click: () => orderRound(rows, (back) => draw(back).catch(() => {})) } },
+      el("span", { class: "boxTop" }, el("b", {}, R.title(number(rows.length))), el("span", { class: "go" }, done >= rows.length ? R.list : done ? R.goOn : R.start)),
+      el("span", {}, mine ? R.chosen(number(mine)) : R.about), done ? howFar(done, rows.length, R.done(number(done), number(rows.length))) : null) : "");
+    if (back) place.querySelector("button")?.focus();
+  };
+  draw().catch((error) => place.replaceChildren(el("p", { class: "act" }, error.message)));
+  return place;
+}
+function orderRound(rows, after) {
+  const R = L.round, box = el("dialog", { class: "round", "aria-label": R.name });
+  const buy = (r) => r.suggested_order === null ? R.noFigure : r.at_least ? L.atLeast(qty(r.suggested_order, r.unit)) : qty(r.suggested_order, r.unit);
+  // What was decided is read again at each press, so a second tab loses nothing. New stock figures end the round: its quantities are old.
+  const stock = shop?.overview?.data_date;
+  let dealt = 0;
+  const set = (change) => {
+    if (performance.now() - dealt < 300) return;      // the second half of a double press is not an answer about the next card
+    if (shop?.overview?.data_date !== stock) return box.close();
+    writeRound({ stock, said: change(readRound().said) }); draw(true); };
+  const say = (code, what) => set((said) => [...said.filter(([c]) => c !== code), [code, what]]);
+  const button = (cls, words, go) => el("button", { class: cls, type: "button", on: { click: go } }, words);
+  function draw(moved) {
+    const said = readRound().said.filter(([code]) => rows.some((r) => r.item === code)), known = new Map(said), r = rows.find((x) => !known.has(x.item));
+    const mine = rows.filter((x) => known.get(x.item) === "yes"), back = said.length ? button("link", R.undo, () => set((now) => now.slice(0, -1))) : null;
+    const top = el("header", {}, el("b", {}, R.name), button("btn", R.close, () => box.close()));
+    const far = howFar(said.length, rows.length, R.done(number(said.length), number(rows.length)));
+    let main;
+    if (r) {
+      main = button("btn primary", R.yes, () => say(r.item, "yes"));
+      box.replaceChildren(...[top, far, el("div", { class: "roundCard" + (moved ? " dealt" : ""), style: `--c:${colourOf(r.category)}` }, tile(r), el("h2", { tabindex: "-1" }, r.item_name),
+        el("p", {}, `${L.inStock(qty(r.in_stock, r.unit))}. ${nearlyOut(r)}. ${R.speed(r.selling_speed)}`),
+        r.last_order_quantity ? el("p", {}, R.lastTime(qty(r.last_order_quantity, r.unit), day(r.last_order_date))) : null,
+        el("p", { class: "buy" }, r.suggested_order === null ? buy(r) : L.opened.order(buy(r))), r.one_sale_leads ? el("p", {}, R.one) : null),
+        el("div", { class: "roundTwo" }, button("btn", R.no, () => say(r.item, "no")), main), back].filter(Boolean));
+    } else {
+      main = button("btn primary", mine.length ? R.copy : R.again, async () => {
+        if (!mine.length) return set(() => []);
+        const text = [R.heading(day(stock)), ...mine.map((x) => `${x.item_name} (${x.item}): ${buy(x)}`)].join("\n");
+        try { await navigator.clipboard.writeText(text); main.textContent = R.copied; }
+        catch { const by = el("textarea", { readonly: true, "aria-label": R.byHand }); by.value = text; main.replaceWith(el("p", { class: "quiet" }, R.byHand), by); by.focus(); by.select(); } });
+      box.replaceChildren(...[top, far, el("h2", { tabindex: "-1" }, R.end(number(mine.length))),
+        mine.length ? el("ul", { class: "roundList" }, mine.map((x) => el("li", { style: `--c:${colourOf(x.category)}` }, tile(x), el("span", { class: "nm" }, x.item_name), el("b", {}, buy(x)),
+          el("button", { class: "close", type: "button", "aria-label": R.take(x.item_name), on: { click: () => say(x.item, "no") } }, "×")))) : null,
+        main, el("div", { class: "row" }, mine.length ? button("link", R.again, () => set(() => [])) : null, back), el("p", { class: "quiet" }, R.note)].filter(Boolean));
+    }
+    dealt = moved ? performance.now() : 0;
+    box.querySelector("h2").focus();      // so a screen reader says the new item, and a held key presses nothing
+  }
+  const other = (e) => { if (e.key === ROUND()) draw(); }, left = () => box.close();
+  addEventListener("storage", other); addEventListener("hashchange", left);
+  box.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); else if (e.repeat && e.key === "Enter") e.preventDefault(); });
+  box.addEventListener("close", () => { removeEventListener("storage", other); removeEventListener("hashchange", left); box.remove(); after(true); });
+  document.body.append(box);
+  box.showModal();
+  draw();
+}
+
 /** Page numbers: the first, the last, and the ones around where you are. */
 function pager(data, size, go) {
   if (data.pages <= 1) return "";
@@ -1002,6 +1111,13 @@ function listPage(name) {
   const count = el("span", { class: "quiet" });
   const body = el("div");
   const foot = el("div");
+  let rows = [], view = def.groups ? readView() : "";      // the Items page has two looks: bubbles and tiles
+  const drawRows = () => body.replaceChildren(!rows.length ? el("p", { class: "empty" }, L.none) : view === "tiles" ? tileGrid(rows) : view ? table(bubbleCols, rows, { open: openHere, here: true })
+    : table(def.cols.filter((c) => !c.owner || shop?.role === "owner"), rows, def.open ? { open: typeof def.open === "function" ? def.open : openItem } : {}));
+  const pickView = view && el("div", { class: "figurePick", role: "group", "aria-label": L.view.label }, ["bubbles", "tiles"].map((v) => el("button", { type: "button", "aria-pressed": String(v === view), on: { click: (e) => {
+    view = v; try { localStorage.setItem("plumb-view", v); } catch { /* not kept, that is all */ }
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+    drawRows(); } } }, L.view[v])));
   const sum = def.filters ? el("div", { class: "kpiRow" }) : null;
   async function load() {
     try {
@@ -1012,7 +1128,7 @@ function listPage(name) {
         data.total_amount === undefined || data.total_amount === null ? null
           : card(narrowed || state.q ? L.totalShown : L.totalAll, S.analytics.rupiah(data.total_amount), L.totalBasis(shop?.overview?.revenue_basis), { class: "kpiCard total" }),
         card(narrowed || state.q ? L.linesShown : L.linesAll, number(data.total), L.linesNote[name] ?? "")].filter(Boolean));
-      body.replaceChildren(data.rows.length ? table(def.cols.filter((c) => !c.owner || shop?.role === "owner"), data.rows, def.open ? { open: typeof def.open === "function" ? def.open : openItem } : {}) : el("p", { class: "empty" }, L.none));
+      rows = data.rows; drawRows();
       foot.replaceChildren(pager(data, 25, (to) => { state.page = to; load(); }));
     } catch (error) {
       body.replaceChildren(el("p", { class: "act" }, error.message));
@@ -1054,7 +1170,7 @@ function listPage(name) {
       pick("type", L.filter.type, def.filters.map((v) => [v, L.filter.types[v]])), date("from", L.filter.from), date("to", L.filter.to), category, clear);
   }
   load();
-  const list = [filterBar, el("div", { class: "bar" }, count, name === "files" || name === "loads" ? null : search), body, foot, def.after?.()].filter(Boolean);
+  const list = [filterBar, el("div", { class: "bar" }, pickView || null, count, name === "files" || name === "loads" ? null : search), body, foot, def.after?.()].filter(Boolean);
   if (!def.groups) return { above: sum, inside: list, asList: true };
   if (state.family) {
     // A family is a page of its own: where it sits, its name, and only its items.
@@ -1064,7 +1180,7 @@ function listPage(name) {
         el("a", { href: address(state.group) }, state.group), "›", el("span", {}, label)), ...list] };
   }
   drawGroups();
-  return { inside: [groupBar, familyBar, ...list], asList: true };
+  return { inside: [state.group ? null : roundBox(), groupBar, familyBar, ...list].filter(Boolean), asList: true };
 }
 
 // ---------------------------------------------------------------- Pages that are not plain lists

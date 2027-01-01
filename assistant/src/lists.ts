@@ -15,7 +15,7 @@ export const LISTS: Record<string, List> = {
   running_out:  { from: "v_running_out", cols: `${ITEM}, in_stock, selling_speed, days_of_stock_left, status, pieces_at_risk, last_sale`,
                   order: "pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item", search: ["item", "item_name", "category", "status"] },
   // What to order and how many, by the same rule and in the same order as the order_advice tool.
-  to_order:     { from: "v_order_advice", where: "advice = 'order'", cols: `${ITEM}, in_stock, selling_speed, status, suggested_order, at_least, pieces_at_risk, last_sale`,
+  to_order:     { from: "v_order_advice", where: "advice = 'order'", cols: `${ITEM}, in_stock, selling_speed, status, suggested_order, at_least, pieces_at_risk, last_sale, days_of_stock_left, one_sale_leads`,
                   ownerCols: "last_order_quantity, last_order_date", order: "pieces_at_risk desc, days_of_stock_left, sold_in_window desc, item", search: ["item", "item_name", "category", "status"] },
   // On the running-out list, but not sold for so long that ordering may be a mistake.
   check_first:  { from: "v_order_advice", where: "advice = 'check first' and days_of_stock_left <= (select s.running_out_days from plumb.v_shop_settings s where s.shop = v_order_advice.shop)",
